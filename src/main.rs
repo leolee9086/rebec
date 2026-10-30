@@ -24,6 +24,7 @@ fn main() -> ExitCode {
         Some("conformance") => cmd_conformance(&args[1..]),
         Some("space") => cmd_space(&args[1..]),
         Some("link") => cmd_link(&args[1..]),
+        Some("html") => cmd_html(&args[1..]),
         Some("parse") => cmd_parse(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
         Some("restore") => cmd_restore(&args[1..]),
@@ -52,6 +53,7 @@ fn usage() {
     eprintln!("  rebec parse <markdown> [--config <preset>]");
     eprintln!("  rebec space <text>        （不给参数时读 stdin 逐行处理）");
     eprintln!("  rebec link <text>         （不给参数时读 stdin 输出 JSON）");
+    eprintln!("  rebec html <escape|attr|encode|decode>   读 stdin 逐行输出 JSON");
 }
 
 /// 找第一处差异，便于定位；相同返回空串。
@@ -202,6 +204,33 @@ fn cmd_space(args: &[String]) -> Result<String, String> {
         out.push('\n');
     }
     Ok(out.trim_end_matches('\n').to_string())
+}
+
+/// HTML 转义与 URL 编解码，对应 Lute 的 `html` 包。
+///
+/// 用法：`rebec html <escape|attr|encode|decode>`，读 stdin 逐行输出 JSON。
+fn cmd_html(args: &[String]) -> Result<String, String> {
+    use rebec::lute::html;
+    let mode = args.first().map(String::as_str).unwrap_or("escape");
+    use std::io::Read;
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| error.to_string())?;
+    let rows: Vec<serde_json::Value> = input
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let value = match mode {
+                "attr" => html::escape_attr_val(line),
+                "encode" => String::from_utf8_lossy(&html::encode_destination(line.as_bytes())).into_owned(),
+                "decode" => String::from_utf8_lossy(&html::decode_destination(line.as_bytes())).into_owned(),
+                _ => html::escape_html_str(line),
+            };
+            serde_json::json!({ "in": line, "out": value })
+        })
+        .collect();
+    serde_json::to_string(&rows).map_err(|error| error.to_string())
 }
 
 /// 判断链接地址是否合法，并取出地址。对应 Lute 的 `IsValidLinkDest` / `GetLinkDest`。

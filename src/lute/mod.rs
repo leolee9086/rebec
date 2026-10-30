@@ -6,6 +6,8 @@
 //! 这一层和 `md` 的区别：`md` 只产出 JSON AST（对标 RenderJSON），
 //! 这里要把 AST 渲染成 Vditor DOM、HTML、Markdown 等各种形状。
 
+pub mod html;
+pub mod node_id;
 pub mod options;
 pub mod space;
 
@@ -47,6 +49,16 @@ impl Lute {
     /// 对应 `Space`：在中西文之间插入空格。
     pub fn space(&self, text: &str) -> String {
         space::space0(text)
+    }
+
+    /// 对应 `EscapeHTMLStr`：转义 `&` `<` `>` `"`（不转单引号）。
+    pub fn escape_html_str(&self, text: &str) -> String {
+        html::escape_html_str(text)
+    }
+
+    /// 对应 `NewNodeID`：生成思源风格的块 id。
+    pub fn new_node_id(&self) -> String {
+        node_id::new_node_id()
     }
 
     /// 对应 `IsValidLinkDest`：判断字符串是不是一个合法的链接地址。

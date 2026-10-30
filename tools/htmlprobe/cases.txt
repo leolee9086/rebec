@@ -1,0 +1,41 @@
+plain text
+a<b
+a>b
+a&b
+a"b
+a'b
+<script>alert(1)</script>
+&amp; already
+&lt;entity&gt;
+中文 <标签> 混排
+a"b'c<d>e&f
+{花括号}
+换行\n在这里
+tab\there
+a b
+a+b
+a%20b
+a%zzb
+a%
+100%
+https://example.com/a b
+https://example.com/中文
+https://example.com/emoji/😀
+/path/with space
+a?b=c&d=e
+a#frag
+a[b]
+a{b}c
+a|b
+a^b
+a`b
+a\\b
+a\tb
+a\rb
+#标记
+~波浪~
+*星号*
+_下划_
+１全角
+\u00e9 accent
+\u00ff
