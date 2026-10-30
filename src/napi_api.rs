@@ -1,0 +1,102 @@
+//! napi 导出层：把 rebec 的能力暴露给 Node。
+//!
+//! 和 CLI（main.rs）走同一批函数，只是入口形态不同：那边是子进程，这边是 cdylib。
+//! 一个 crate 三种产物——rlib 给 Rust 依赖、bin 给命令行、cdylib 给 Node。
+
+use napi::bindgen_prelude::Buffer;
+use napi_derive::napi;
+
+use crate::{md, render, session};
+
+/// 按名字取引擎配置。
+fn options_of(name: Option<&str>) -> napi::Result<md::Options> {
+    Ok(match name.unwrap_or("commonmark") {
+        "siyuan" => md::Options::siyuan(),
+        "extended" => md::Options::extended(),
+        "default" => md::Options::default(),
+        "commonmark" => md::Options::commonmark(),
+        other => return Err(napi::Error::from_reason(format!("未知配置: {other}"))),
+    })
+}
+
+/// rebec 版本。
+#[napi]
+pub fn version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// markdown → Lute 风格 AST 的 JSON 文本（直出路径，最快）。
+#[napi]
+pub fn parse_markdown_to_json(markdown: String, config: Option<String>) -> napi::Result<String> {
+    let options = options_of(config.as_deref())?;
+    let mut source = markdown;
+    if !source.ends_with('\n') {
+        source.push('\n');
+    }
+    Ok(md::parse_to_json_with(&source, &options))
+}
+
+/// markdown → AST（构造 Value 再序列化，和上一条结果等价）。
+#[napi]
+pub fn parse_markdown(markdown: String, config: Option<String>) -> napi::Result<String> {
+    let options = options_of(config.as_deref())?;
+    let mut source = markdown;
+    if !source.ends_with('\n') {
+        source.push('\n');
+    }
+    let tree = md::parse_with(&source, &options);
+    serde_json::to_string(&tree).map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
+/// 会话日志（多帧 zstd + JSONL）→ 会话 JSON 文本。
+#[napi]
+pub fn session_from_log(bytes: Buffer) -> napi::Result<String> {
+    let decoded = session::decode(bytes.as_ref()).map_err(napi::Error::from_reason)?;
+    let text =
+        String::from_utf8(decoded).map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    let parsed = session::parse(&text).map_err(napi::Error::from_reason)?;
+    let value = serde_json::json!({ "header": parsed.header, "events": parsed.events });
+    serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
+/// 会话 JSON 文本 → .sy 文档文本。
+///
+/// spin 为 true 时在 callout 上挂原始事件，可逐字节还原。
+#[napi]
+pub fn session_to_sy(
+    session_json: String,
+    spin: Option<bool>,
+    assets: Option<String>,
+) -> napi::Result<String> {
+    let value: serde_json::Value = serde_json::from_str(&session_json)
+        .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    let header = value
+        .get("header")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let events = value
+        .get("events")
+        .and_then(|item| item.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let parsed = session::Session { header, events };
+    let profile = if spin.unwrap_or(false) {
+        render::Profile::Spin
+    } else {
+        render::Profile::Clean
+    };
+    let assets = assets.map(std::path::PathBuf::from);
+    let document = render::document(&parsed, profile, assets.as_deref());
+    serde_json::to_string_pretty(&document)
+        .map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
+/// .sy 文档文本 → 会话 JSON 文本。
+#[napi]
+pub fn sy_to_session(sy: String) -> napi::Result<String> {
+    let value: serde_json::Value =
+        serde_json::from_str(&sy).map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    let (header, events) = render::restore(&value).map_err(napi::Error::from_reason)?;
+    serde_json::to_string(&serde_json::json!({ "header": header, "events": events }))
+        .map_err(|error| napi::Error::from_reason(error.to_string()))
+}

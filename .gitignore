@@ -1,0 +1,5 @@
+/target
+
+# napi 产物：由 cargo build 生成，拷进 Node 包时用 *.node 后缀
+*.node
+node_modules/

@@ -1,0 +1,30 @@
+[package]
+name = "rebec"
+version = "0.1.0"
+edition = "2021"
+description = "Markdown 引擎 + agent session 解析 + 思源 .sy 双向转换"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ruzstd = "0.7"
+html-escape = "0.3.0"
+napi = { version = "3", default-features = false, features = ["napi4"] }
+napi-derive = "3"
+
+[build-dependencies]
+napi-build = "2"
+
+[lib]
+name = "rebec"
+path = "src/lib.rs"
+# rlib 给 Rust 依赖用，cdylib 给 Node 用（napi），两个产物同一个 crate 出
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "rebec"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
