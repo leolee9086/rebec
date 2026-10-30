@@ -23,6 +23,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("conformance") => cmd_conformance(&args[1..]),
         Some("space") => cmd_space(&args[1..]),
+        Some("link") => cmd_link(&args[1..]),
         Some("parse") => cmd_parse(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
         Some("restore") => cmd_restore(&args[1..]),
@@ -50,6 +51,7 @@ fn usage() {
     eprintln!("  rebec conformance <fixtures.json> [section] [--config <preset>]");
     eprintln!("  rebec parse <markdown> [--config <preset>]");
     eprintln!("  rebec space <text>        （不给参数时读 stdin 逐行处理）");
+    eprintln!("  rebec link <text>         （不给参数时读 stdin 输出 JSON）");
 }
 
 /// 找第一处差异，便于定位；相同返回空串。
@@ -200,6 +202,38 @@ fn cmd_space(args: &[String]) -> Result<String, String> {
         out.push('\n');
     }
     Ok(out.trim_end_matches('\n').to_string())
+}
+
+/// 判断链接地址是否合法，并取出地址。对应 Lute 的 `IsValidLinkDest` / `GetLinkDest`。
+///
+/// 不给参数时读 stdin 的每一行，输出 JSON 数组，方便批量对照。
+fn cmd_link(args: &[String]) -> Result<String, String> {
+    use rebec::lute::Lute;
+    let engine = Lute::new();
+    if let Some(text) = args.first() {
+        return Ok(format!(
+            "valid={} dest={:?}",
+            engine.is_valid_link_dest(text),
+            engine.get_link_dest(text)
+        ));
+    }
+    use std::io::Read;
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| error.to_string())?;
+    let rows: Vec<serde_json::Value> = input
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            serde_json::json!({
+                "in": line,
+                "valid": engine.is_valid_link_dest(line),
+                "dest": engine.get_link_dest(line),
+            })
+        })
+        .collect();
+    serde_json::to_string(&rows).map_err(|error| error.to_string())
 }
 
 /// 从命令行里取 `--config` 指定的引擎配置，缺省是 commonmark。

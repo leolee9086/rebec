@@ -51,8 +51,13 @@ impl Lute {
 
     /// 对应 `IsValidLinkDest`：判断字符串是不是一个合法的链接地址。
     ///
-    /// Lute 的做法是「拿它当 markdown 解析一遍，看树是不是恰好一个段落里一个链接」。
+    /// Lute 的做法是「拿它当 markdown 解析一遍，看树是不是恰好一个块、块里第一个行内节点是链接」。
+    /// 注意：以 `[` 开头的直接判否——这是 `IsValidLinkDest` 独有的前置检查，
+    /// `GetLinkDest` 没有（所以 `[foo](bar)` 的 GetLinkDest 会给 "bar"）。
     pub fn is_valid_link_dest(&self, text: &str) -> bool {
+        if text.trim().starts_with('[') {
+            return false;
+        }
         self.link_dest_node(text).is_some()
     }
 
@@ -82,9 +87,6 @@ impl Lute {
     /// Lute 里 `IsValidLinkDest` / `GetLinkDest` 共用这段「解析一遍看树形」的逻辑。
     fn link_dest_node(&self, text: &str) -> Option<serde_json::Value> {
         let trimmed = text.trim();
-        if trimmed.starts_with('[') {
-            return None;
-        }
         let mut options = self.parse_options.clone();
         options.gfm_auto_link = true;
         let mut source = trimmed.to_string();
@@ -99,11 +101,13 @@ impl Lute {
         }
         let block = &children[0];
         let inline = block.get("Children").and_then(|items| items.as_array())?;
-        // 必须恰好一个行内节点，而且得是 NodeLink
-        if inline.len() != 1 || inline[0].get("Type").and_then(|t| t.as_str()) != Some("NodeLink") {
+        // Lute 只看第一个行内节点是不是 NodeLink，不要求整块只有一个节点。
+        // 所以 "https://a.com/with space" 也算合法链接，目标取到空格为止。
+        let first = inline.first()?;
+        if first.get("Type").and_then(|t| t.as_str()) != Some("NodeLink") {
             return None;
         }
-        Some(inline[0].clone())
+        Some(first.clone())
     }
 
     // ---------- Emoji ----------

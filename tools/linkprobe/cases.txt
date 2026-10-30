@@ -1,0 +1,26 @@
+https://example.com
+http://example.com/a?b=c
+ftp://example.com
+file:///tmp/a.md
+file://C:/a/b.md
+/local/path
+relative/path.md
+a.md
+#anchor
+mailto:a@b.com
+a@b.com
+www.example.com
+example.com
+[foo]
+[foo](bar)
+not a link
+带空格的 路径.md
+https://example.com/中文
+//protocol-relative
+data:image/png;base64,xxx
+1
+
+  https://trim.me  
+https://example.com/with space
+<https://angle.com>
+siyuan://blocks/xxx
