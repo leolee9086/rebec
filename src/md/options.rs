@@ -11,6 +11,13 @@
 /// 解析选项。字段名与 Lute 的 `Options` 一一对应，注释说明该开关在 Lute 里的作用。
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// Emoji 别名 → Unicode 或图片占位路径。None 时用内置的 `emoji_map.tsv`。
+    ///
+    /// Lute 把它放在 `parse.Options.AliasEmoji` 里，`PutEmojis` 会往里合并；
+    /// 用 Arc 是为了让 Options 的 clone 保持廉价。
+    pub alias_emoji: Option<std::sync::Arc<std::collections::HashMap<String, String>>>,
+    /// Emoji 图片的路径前缀，对应 Lute 的 `parse.Options.EmojiSite`。
+    pub emoji_site: String,
     /// GFM 表格。
     pub gfm_table: bool,
     /// GFM 任务列表项 `- [ ]`。
@@ -109,6 +116,8 @@ impl Default for Options {
     /// 对齐 Lute 的 `parse.NewOptions()`。
     fn default() -> Self {
         Options {
+            alias_emoji: None,
+            emoji_site: "https://cdn.jsdelivr.net/npm/vditor/dist/images/emoji".to_string(),
             gfm_table: true,
             gfm_task_list_item: true,
             gfm_strikethrough: true,

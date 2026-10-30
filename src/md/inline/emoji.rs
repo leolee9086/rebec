@@ -7,12 +7,22 @@ use std::sync::OnceLock;
 
 use super::Parser;
 
-/// Lute 的默认 `EmojiSite`（NewOptions 里就是这个 Vditor 的 CDN 路径）。
-const EMOJI_SITE: &str = "https://cdn.jsdelivr.net/npm/vditor/dist/images/emoji";
 const EMOJI_SITE_PLACEHOLDER: &str = "${emojiSite}";
 
+/// 查别名对应的值：先查运行时表（`PutEmojis` 注入的），再查内置表。
+///
+/// 内置表的 key/value 都是 `&'static str`，可以协变到调用方的生命周期。
+fn lookup<'a>(options: &'a crate::md::Options, alias: &str) -> Option<&'a str> {
+    if let Some(table) = options.alias_emoji.as_deref() {
+        if let Some(value) = table.get(alias) {
+            return Some(value.as_str());
+        }
+    }
+    alias_map().get(alias).copied()
+}
+
 /// 别名 → Unicode 或图片占位路径。
-fn alias_map() -> &'static HashMap<&'static str, &'static str> {
+pub(crate) fn alias_map() -> &'static HashMap<&'static str, &'static str> {
     static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     MAP.get_or_init(|| {
         include_str!("../emoji_map.tsv")
@@ -122,7 +132,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
-            let Some(value) = alias_map().get(std::str::from_utf8(alias_inner).unwrap_or("")) else {
+            let Some(value) = lookup(self.options, std::str::from_utf8(alias_inner).unwrap_or("")) else {
                 // 不在表里：原样保留 :alias:
                 buffer.extend_from_slice(&tokens[i..pos + 1]);
                 pos += 1;
@@ -200,7 +210,8 @@ impl<'a> Parser<'a> {
             } else {
                 ".png"
             };
-            let src = format!("{EMOJI_SITE}/{name}{suffix}");
+            let site = self.options.emoji_site.trim_end_matches('/');
+            let src = format!("{site}/{name}{suffix}");
             ("NodeEmojiImg", emoji_img_tokens(name, &src))
         } else if text.contains('.') {
             let name = std::str::from_utf8(alias).unwrap_or("").trim_matches(':');

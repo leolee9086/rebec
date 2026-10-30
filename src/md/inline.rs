@@ -9,7 +9,7 @@ mod auto_link;
 mod autolink;
 mod block_ref;
 mod file_annotation_ref;
-mod emoji;
+pub(crate) mod emoji;
 mod bracket;
 mod emphasis;
 pub(crate) mod html;

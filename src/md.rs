@@ -123,6 +123,13 @@ fn scan_footnote_refs(tokens: &[u8]) -> Vec<Vec<u8>> {
     refs
 }
 
+/// 内置的 Emoji 别名表（来自 `emoji_map.tsv`）。
+///
+/// 给 `lute` 兼容层用：`Options.alias_emoji` 为 None 时，`GetEmojis` 要能看到默认表。
+pub fn builtin_emoji_map() -> &'static std::collections::HashMap<&'static str, &'static str> {
+    inline::emoji::alias_map()
+}
+
 /// 解析 markdown，直接输出 Lute 风格的 JSON 文本。
 ///
 /// 这是最快路径：不构造 serde_json::Value 树，直接把 JSON 写进一个 String。

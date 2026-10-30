@@ -6,4 +6,464 @@
 //! 这一层和 `md` 的区别：`md` 只产出 JSON AST（对标 RenderJSON），
 //! 这里要把 AST 渲染成 Vditor DOM、HTML、Markdown 等各种形状。
 
+pub mod options;
 pub mod space;
+
+use std::collections::HashMap;
+
+use crate::md;
+
+/// Emoji 图片路径的占位符，Lute 表里有值的项用它表示「这是一张图片」。
+const EMOJI_SITE_PLACEHOLDER: &str = "${emojiSite}";
+
+/// 对应 Lute 的 `Lute` 结构体：一个引擎实例，持有解析与渲染两套选项。
+///
+/// Lute 是 Go 的，`lute.New()` 返回指针，所有 `Set*` 都改在实例上。
+/// 这里用普通结构体，改选项要 `&mut self`——和 Go 的可变语义对齐。
+pub struct Lute {
+    /// 解析选项，对应 `Lute.ParseOptions`。
+    pub parse_options: md::Options,
+    /// 渲染选项，对应 `Lute.RenderOptions`。
+    pub render_options: options::RenderOptions,
+}
+
+impl Default for Lute {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Lute {
+    /// 对应 `lute.New()`。
+    pub fn new() -> Self {
+        Self {
+            parse_options: md::Options::default(),
+            render_options: options::RenderOptions::default(),
+        }
+    }
+
+    // ---------- 文本工具 ----------
+
+    /// 对应 `Space`：在中西文之间插入空格。
+    pub fn space(&self, text: &str) -> String {
+        space::space0(text)
+    }
+
+    /// 对应 `IsValidLinkDest`：判断字符串是不是一个合法的链接地址。
+    ///
+    /// Lute 的做法是「拿它当 markdown 解析一遍，看树是不是恰好一个段落里一个链接」。
+    pub fn is_valid_link_dest(&self, text: &str) -> bool {
+        self.link_dest_node(text).is_some()
+    }
+
+    /// 对应 `GetLinkDest`：取出链接地址；不是合法链接时返回空串。
+    pub fn get_link_dest(&self, text: &str) -> String {
+        let trimmed = text.trim();
+        if trimmed.starts_with("file://") {
+            return trimmed.to_string();
+        }
+        match self.link_dest_node(trimmed) {
+            Some(node) => node
+                .get("Children")
+                .and_then(|items| items.as_array())
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.get("Type").and_then(|t| t.as_str()) == Some("NodeLinkDest"))
+                })
+                .and_then(|node| node.get("Data"))
+                .and_then(|data| data.as_str())
+                .unwrap_or("")
+                .to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// Lute 里 `IsValidLinkDest` / `GetLinkDest` 共用这段「解析一遍看树形」的逻辑。
+    fn link_dest_node(&self, text: &str) -> Option<serde_json::Value> {
+        let trimmed = text.trim();
+        if trimmed.starts_with('[') {
+            return None;
+        }
+        let mut options = self.parse_options.clone();
+        options.gfm_auto_link = true;
+        let mut source = trimmed.to_string();
+        if !source.ends_with('\n') {
+            source.push('\n');
+        }
+        let tree = md::parse_with(&source, &options);
+        let children = tree.get("Children").and_then(|items| items.as_array())?;
+        // 必须恰好一个块
+        if children.len() != 1 {
+            return None;
+        }
+        let block = &children[0];
+        let inline = block.get("Children").and_then(|items| items.as_array())?;
+        // 必须恰好一个行内节点，而且得是 NodeLink
+        if inline.len() != 1 || inline[0].get("Type").and_then(|t| t.as_str()) != Some("NodeLink") {
+            return None;
+        }
+        Some(inline[0].clone())
+    }
+
+    // ---------- Emoji ----------
+
+    /// 对应 `GetEmojis`：返回别名到 Unicode / 图片路径的字典。
+    ///
+    /// 值里的 `${emojiSite}` 会替换成当前配置的站点前缀。
+    pub fn get_emojis(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let site = &self.parse_options.emoji_site;
+        let mut push = |key: &str, value: &str| {
+            let resolved = if value.contains(EMOJI_SITE_PLACEHOLDER) {
+                value.replace(EMOJI_SITE_PLACEHOLDER, site)
+            } else {
+                value.to_string()
+            };
+            out.insert(key.to_string(), resolved);
+        };
+        match self.parse_options.alias_emoji.as_deref() {
+            Some(table) => {
+                for (key, value) in table {
+                    push(key, value);
+                }
+            }
+            None => {
+                for (key, value) in crate::md::builtin_emoji_map() {
+                    push(key, value);
+                }
+            }
+        }
+        out
+    }
+
+    /// 对应 `PutEmojis`：把给定的 emoji 字典合并进已有字典。
+    pub fn put_emojis(&mut self, emojis: HashMap<String, String>) {
+        let mut table = self.get_emojis();
+        table.extend(emojis);
+        self.parse_options.alias_emoji = Some(std::sync::Arc::new(table));
+    }
+
+    /// 对应 `RemoveEmoji`：删掉文本里出现的 Emoji Unicode。
+    pub fn remove_emoji(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        // Lute 遍历的是「Unicode → 别名」的反向表
+        for (value, _) in self
+            .parse_options
+            .alias_emoji
+            .as_deref()
+            .map(|table| table.iter().map(|(k, v)| (v.clone(), k.clone())).collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            if !value.contains('.') && !value.contains(EMOJI_SITE_PLACEHOLDER) {
+                out = out.replace(&value, "");
+            }
+        }
+        out.trim().to_string()
+    }
+
+    // ---------- 术语 ----------
+
+    /// 对应 `GetTerms`。
+    pub fn get_terms(&self) -> HashMap<String, String> {
+        self.render_options.terms.clone()
+    }
+
+    /// 对应 `PutTerms`：把给定的术语合并进已有字典。
+    pub fn put_terms(&mut self, terms: HashMap<String, String>) {
+        self.render_options.terms.extend(terms);
+    }
+
+    // ---------- 渲染 ----------
+
+    /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。
+    pub fn render_json(&self, markdown: &str) -> String {
+        let mut source = markdown.to_string();
+        if !source.ends_with('\n') {
+            source.push('\n');
+        }
+        md::parse_to_json_with(&source, &self.parse_options)
+    }
+
+    // ---------- 解析选项 ----------
+
+    /// 对应 `SetGFMTable`。
+    pub fn set_gfm_table(&mut self, value: bool) {
+        self.parse_options.gfm_table = value;
+    }
+    /// 对应 `SetGFMTaskListItem`。
+    pub fn set_gfm_task_list_item(&mut self, value: bool) {
+        self.parse_options.gfm_task_list_item = value;
+    }
+    /// 对应 `SetArbitraryTaskListItemMarker`。
+    pub fn set_arbitrary_task_list_item_marker(&mut self, value: bool) {
+        self.parse_options.arbitrary_task_list_item_marker = value;
+    }
+    /// 对应 `SetGFMStrikethrough`。
+    pub fn set_gfm_strikethrough(&mut self, value: bool) {
+        self.parse_options.gfm_strikethrough = value;
+    }
+    /// 对应 `SetGFMStrikethrough1`。
+    pub fn set_gfm_strikethrough1(&mut self, value: bool) {
+        self.parse_options.gfm_strikethrough1 = value;
+    }
+    /// 对应 `SetFullWidthStrikethrough`。
+    pub fn set_full_width_strikethrough(&mut self, value: bool) {
+        self.parse_options.full_width_strikethrough = value;
+    }
+    /// 对应 `SetGFMAutoLink`。
+    pub fn set_gfm_auto_link(&mut self, value: bool) {
+        self.parse_options.gfm_auto_link = value;
+    }
+    /// 对应 `SetFootnotes`。
+    pub fn set_footnotes(&mut self, value: bool) {
+        self.parse_options.footnotes = value;
+    }
+    /// 对应 `SetToC`。
+    pub fn set_toc(&mut self, value: bool) {
+        self.parse_options.toc = value;
+        self.render_options.toc = value;
+    }
+    /// 对应 `SetHeadingID`。
+    pub fn set_heading_id(&mut self, value: bool) {
+        self.parse_options.heading_id = value;
+        self.render_options.heading_id = value;
+    }
+    /// 对应 `SetEmoji`。
+    pub fn set_emoji(&mut self, value: bool) {
+        self.parse_options.emoji = value;
+    }
+    /// 对应 `SetEmojiSite`。
+    pub fn set_emoji_site(&mut self, value: &str) {
+        self.parse_options.emoji_site = value.to_string();
+    }
+    /// 对应 `SetVditorWYSIWYG`。
+    pub fn set_vditor_wysiwyg(&mut self, value: bool) {
+        self.parse_options.vditor_wysiwyg = value;
+        self.render_options.vditor_wysiwyg = value;
+    }
+    /// 对应 `SetVditorIR`。
+    pub fn set_vditor_ir(&mut self, value: bool) {
+        self.parse_options.vditor_ir = value;
+        self.render_options.vditor_ir = value;
+    }
+    /// 对应 `SetVditorSV`。
+    pub fn set_vditor_sv(&mut self, value: bool) {
+        self.parse_options.vditor_sv = value;
+        self.render_options.vditor_sv = value;
+    }
+    /// 对应 `SetProtyleWYSIWYG`。
+    pub fn set_protyle_wysiwyg(&mut self, value: bool) {
+        self.parse_options.protyle_wysiwyg = value;
+        self.render_options.protyle_wysiwyg = value;
+    }
+    /// 对应 `SetInlineMath`。
+    pub fn set_inline_math(&mut self, value: bool) {
+        self.parse_options.inline_math = value;
+    }
+    /// 对应 `SetInlineMathAllowDigitAfterOpenMarker`。
+    pub fn set_inline_math_allow_digit_after_open_marker(&mut self, value: bool) {
+        self.parse_options.inline_math_allow_digit_after_open_marker = value;
+    }
+    /// 对应 `SetSetext`。
+    pub fn set_setext(&mut self, value: bool) {
+        self.parse_options.setext = value;
+    }
+    /// 对应 `SetYamlFrontMatter`。
+    pub fn set_yaml_front_matter(&mut self, value: bool) {
+        self.parse_options.yaml_front_matter = value;
+    }
+    /// 对应 `SetBlockRef`。
+    pub fn set_block_ref(&mut self, value: bool) {
+        self.parse_options.block_ref = value;
+    }
+    /// 对应 `SetFileAnnotationRef`。
+    pub fn set_file_annotation_ref(&mut self, value: bool) {
+        self.parse_options.file_annotation_ref = value;
+    }
+    /// 对应 `SetMark`。
+    pub fn set_mark(&mut self, value: bool) {
+        self.parse_options.mark = value;
+    }
+    /// 对应 `SetKramdownIAL`（Lute 里它同时开块级和行级）。
+    pub fn set_kramdown_ial(&mut self, value: bool) {
+        self.parse_options.kramdown_block_ial = value;
+        self.parse_options.kramdown_span_ial = value;
+        self.render_options.kramdown_block_ial = value;
+        self.render_options.kramdown_span_ial = value;
+    }
+    /// 对应 `SetKramdownBlockIAL`。
+    pub fn set_kramdown_block_ial(&mut self, value: bool) {
+        self.parse_options.kramdown_block_ial = value;
+        self.render_options.kramdown_block_ial = value;
+    }
+    /// 对应 `SetKramdownSpanIAL`。
+    pub fn set_kramdown_span_ial(&mut self, value: bool) {
+        self.parse_options.kramdown_span_ial = value;
+        self.render_options.kramdown_span_ial = value;
+    }
+    /// 对应 `SetKramdownIALIDRenderName`。
+    pub fn set_kramdown_ial_id_render_name(&mut self, value: &str) {
+        self.render_options.kramdown_ial_id_render_name = value.to_string();
+    }
+    /// 对应 `SetTag`。
+    pub fn set_tag(&mut self, value: bool) {
+        self.parse_options.tag = value;
+    }
+    /// 对应 `SetImgPathAllowSpace`。
+    pub fn set_img_path_allow_space(&mut self, value: bool) {
+        self.parse_options.img_path_allow_space = value;
+    }
+    /// 对应 `SetSuperBlock`。
+    pub fn set_super_block(&mut self, value: bool) {
+        self.parse_options.super_block = value;
+        self.render_options.super_block = value;
+    }
+    /// 对应 `SetCustomBlock`。
+    pub fn set_custom_block(&mut self, value: bool) {
+        self.parse_options.custom_block = value;
+    }
+    /// 对应 `SetSup`。
+    pub fn set_sup(&mut self, value: bool) {
+        self.parse_options.sup = value;
+    }
+    /// 对应 `SetSub`。
+    pub fn set_sub(&mut self, value: bool) {
+        self.parse_options.sub = value;
+    }
+    /// 对应 `SetInlineAsterisk`。
+    pub fn set_inline_asterisk(&mut self, value: bool) {
+        self.parse_options.inline_asterisk = value;
+    }
+    /// 对应 `SetInlineUnderscore`。
+    pub fn set_inline_underscore(&mut self, value: bool) {
+        self.parse_options.inline_underscore = value;
+    }
+    /// 对应 `SetGitConflict`。
+    pub fn set_git_conflict(&mut self, value: bool) {
+        self.parse_options.git_conflict = value;
+    }
+    /// 对应 `SetLinkRef`。
+    pub fn set_link_ref(&mut self, value: bool) {
+        self.parse_options.link_ref = value;
+    }
+    /// 对应 `SetIndentCodeBlock`。
+    pub fn set_indent_code_block(&mut self, value: bool) {
+        self.parse_options.indent_code_block = value;
+    }
+    /// 对应 `SetParagraphBeginningSpace`。
+    pub fn set_paragraph_beginning_space(&mut self, value: bool) {
+        self.parse_options.paragraph_beginning_space = value;
+    }
+    /// 对应 `SetDataImage`。
+    pub fn set_data_image(&mut self, value: bool) {
+        self.parse_options.data_image = value;
+    }
+    /// 对应 `SetTextMark`。
+    pub fn set_text_mark(&mut self, value: bool) {
+        self.parse_options.text_mark = value;
+    }
+    /// 对应 `SetSpin`。
+    pub fn set_spin(&mut self, value: bool) {
+        self.parse_options.spin = value;
+    }
+    /// 对应 `SetCallout`。
+    pub fn set_callout(&mut self, value: bool) {
+        self.parse_options.callout = value;
+    }
+    /// 对应 `SetTabs`。
+    pub fn set_tabs(&mut self, value: bool) {
+        self.parse_options.tabs = value;
+    }
+    /// 对应 `SetEnsureListItemParagraph`。
+    pub fn set_ensure_list_item_paragraph(&mut self, value: bool) {
+        self.parse_options.ensure_list_item_paragraph = value;
+    }
+    /// 对应 `SetHTMLTag2TextMark`。
+    pub fn set_html_tag2_text_mark(&mut self, value: bool) {
+        self.parse_options.html_tag2_text_mark = value;
+    }
+
+    // ---------- 渲染选项 ----------
+
+    /// 对应 `SetAutoSpace`。
+    pub fn set_auto_space(&mut self, value: bool) {
+        self.render_options.auto_space = value;
+    }
+    /// 对应 `SetFixTermTypo`。
+    pub fn set_fix_term_typo(&mut self, value: bool) {
+        self.render_options.fix_term_typo = value;
+    }
+    /// 对应 `SetSanitize`。
+    pub fn set_sanitize(&mut self, value: bool) {
+        self.render_options.sanitize = value;
+    }
+    /// 对应 `SetHeadingAnchor`。
+    pub fn set_heading_anchor(&mut self, value: bool) {
+        self.render_options.heading_anchor = value;
+    }
+    /// 对应 `SetChineseParagraphBeginningSpace`。
+    pub fn set_chinese_paragraph_beginning_space(&mut self, value: bool) {
+        self.render_options.chinese_paragraph_beginning_space = value;
+    }
+    /// 对应 `SetRenderListStyle`。
+    pub fn set_render_list_style(&mut self, value: bool) {
+        self.render_options.render_list_style = value;
+    }
+    /// 对应 `SetLinkBase`。
+    pub fn set_link_base(&mut self, value: &str) {
+        self.render_options.link_base = value.to_string();
+    }
+    /// 对应 `SetLinkPrefix`。
+    pub fn set_link_prefix(&mut self, value: &str) {
+        self.render_options.link_prefix = value.to_string();
+    }
+    /// 对应 `SetImageLazyLoading`。
+    pub fn set_image_lazy_loading(&mut self, value: &str) {
+        self.render_options.image_lazy_loading = value.to_string();
+    }
+    /// 对应 `SetVditorCodeBlockPreview`。
+    pub fn set_vditor_code_block_preview(&mut self, value: bool) {
+        self.render_options.vditor_code_block_preview = value;
+    }
+    /// 对应 `SetVditorMathBlockPreview`。
+    pub fn set_vditor_math_block_preview(&mut self, value: bool) {
+        self.render_options.vditor_math_block_preview = value;
+    }
+    /// 对应 `SetVditorHTMLBlockPreview`。
+    pub fn set_vditor_html_block_preview(&mut self, value: bool) {
+        self.render_options.vditor_html_block_preview = value;
+    }
+    /// 对应 `SetGFMTaskListItemClass`。
+    pub fn set_gfm_task_list_item_class(&mut self, value: &str) {
+        self.render_options.gfm_task_list_item_class = value.to_string();
+    }
+    /// 对应 `SetDataTask`。
+    pub fn set_data_task(&mut self, value: bool) {
+        self.render_options.data_task = value;
+    }
+    /// 对应 `SetSoftBreak2HardBreak`。
+    pub fn set_soft_break2_hard_break(&mut self, value: bool) {
+        self.render_options.soft_break2_hard_break = value;
+    }
+    /// 对应 `SetUnorderedListMarker`。
+    pub fn set_unordered_list_marker(&mut self, value: &str) {
+        self.render_options.unordered_list_marker = value.to_string();
+    }
+    /// 对应 `SetImgTag`。
+    pub fn set_img_tag(&mut self, value: bool) {
+        self.render_options.img_tag = value;
+    }
+    /// 对应 `SetPreventEncodeLinkSpace`。
+    pub fn set_prevent_encode_link_space(&mut self, value: bool) {
+        self.render_options.prevent_encode_link_space = value;
+    }
+    /// 对应 `SetExportNormalizeTaskListMarker`。
+    pub fn set_export_normalize_task_list_marker(&mut self, value: bool) {
+        self.render_options.export_normalize_task_list_marker = value;
+    }
+    /// 对应 `SetSpellcheck`。
+    pub fn set_spellcheck(&mut self, value: bool) {
+        self.render_options.spellcheck = value;
+    }
+}
