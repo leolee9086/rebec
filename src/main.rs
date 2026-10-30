@@ -25,6 +25,7 @@ fn main() -> ExitCode {
         Some("space") => cmd_space(&args[1..]),
         Some("link") => cmd_link(&args[1..]),
         Some("html") => cmd_html(&args[1..]),
+        Some("md2html") => cmd_md2html(&args[1..]),
         Some("parse") => cmd_parse(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
         Some("restore") => cmd_restore(&args[1..]),
@@ -54,6 +55,7 @@ fn usage() {
     eprintln!("  rebec space <text>        （不给参数时读 stdin 逐行处理）");
     eprintln!("  rebec link <text>         （不给参数时读 stdin 输出 JSON）");
     eprintln!("  rebec html <escape|attr|encode|decode>   读 stdin 逐行输出 JSON");
+    eprintln!("  rebec md2html <markdown>  （不给参数时读 stdin 输出 JSON）");
 }
 
 /// 找第一处差异，便于定位；相同返回空串。
@@ -204,6 +206,30 @@ fn cmd_space(args: &[String]) -> Result<String, String> {
         out.push('\n');
     }
     Ok(out.trim_end_matches('\n').to_string())
+}
+
+/// markdown → HTML，对应 Lute 的 `Md2HTML`。
+///
+/// 不给参数时读 stdin，输出 JSON 数组（每行一条），方便批量对照。
+fn cmd_md2html(args: &[String]) -> Result<String, String> {
+    use rebec::lute::Lute;
+    let engine = Lute::new();
+    if let Some(text) = args.first() {
+        return Ok(engine.md2html(text));
+    }
+    use std::io::Read;
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| error.to_string())?;
+    let rows: Vec<serde_json::Value> = input
+        .lines()
+        .map(|line| {
+            let markdown = line.replace("\\n", "\n");
+            serde_json::json!({ "in": markdown, "html": engine.md2html(&markdown) })
+        })
+        .collect();
+    serde_json::to_string(&rows).map_err(|error| error.to_string())
 }
 
 /// HTML 转义与 URL 编解码，对应 Lute 的 `html` 包。
