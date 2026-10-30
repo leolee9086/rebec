@@ -1,0 +1,46 @@
+这是English
+English这是
+这是english
+中文123数字
+123数字
+abc123
+中文，English
+中文。English
+English，中文
+中文,English
+English,中文
+中文×English
+English×中文
+中文→English
+English→中文
+中文★English
+English★中文
+中文№English
+中文±English
+中文÷English
+中文°English
+中文“引号”English
+中文《书名》English
+打码ing
+打码ing成功
+1️⃣数字
+‸插入符中文
+中文‸English
+已有 English 空格
+中文	English
+中文  English
+ＡＢＣ全角中文
+中文ＡＢＣ
+ｈｅｌｌｏ中文
+中文１
+１中文
+中文@邮箱
+邮箱@中文
+中文%百分
+中文#标签
+中文=等号
+中文~波浪
+中文｜竖线
+中文·间隔号
+中文—破折号
+中文…省略号

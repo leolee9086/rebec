@@ -22,6 +22,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("conformance") => cmd_conformance(&args[1..]),
+        Some("space") => cmd_space(&args[1..]),
         Some("parse") => cmd_parse(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
         Some("restore") => cmd_restore(&args[1..]),
@@ -48,6 +49,7 @@ fn usage() {
     eprintln!("  rebec restore <doc.sy> [<session.jsonl.zstd>] [--out <path>]");
     eprintln!("  rebec conformance <fixtures.json> [section] [--config <preset>]");
     eprintln!("  rebec parse <markdown> [--config <preset>]");
+    eprintln!("  rebec space <text>        （不给参数时读 stdin 逐行处理）");
 }
 
 /// 找第一处差异，便于定位；相同返回空串。
@@ -178,6 +180,26 @@ fn cmd_render(args: &[String]) -> Result<String, String> {
             .map(|items| items.len())
             .unwrap_or(0)
     ))
+}
+
+/// 在中西文之间插空格，对应 Lute 的 `render.Space0`。
+///
+/// 不传参数时读 stdin 的每一行，逐行处理后再逐行输出，方便批量对照。
+fn cmd_space(args: &[String]) -> Result<String, String> {
+    if let Some(text) = args.first() {
+        return Ok(rebec::lute::space::space0(text));
+    }
+    use std::io::Read;
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| error.to_string())?;
+    let mut out = String::new();
+    for line in input.lines() {
+        out.push_str(&rebec::lute::space::space0(line));
+        out.push('\n');
+    }
+    Ok(out.trim_end_matches('\n').to_string())
 }
 
 /// 从命令行里取 `--config` 指定的引擎配置，缺省是 commonmark。

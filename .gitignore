@@ -3,3 +3,6 @@
 # napi 产物：由 cargo build 生成，拷进 Node 包时用 *.node 后缀
 *.node
 node_modules/
+
+# Go 探针编译出来的二进制
+*.exe

@@ -13,6 +13,7 @@
 //! Markdown 层对标 Lute，但 rebec 不限于 Lute 实现过的功能——session 解析和
 //! `.sy` 渲染都是 Lute 没有的东西。
 
+pub mod lute;
 pub mod md;
 pub mod model;
 mod napi_api;
