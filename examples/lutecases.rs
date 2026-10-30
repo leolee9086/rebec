@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 fn main() {
     let path = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "D:\\dev\\session-sy\\.tmp-import\\lute-cases.json".to_string());
+        .unwrap_or_else(|| "D:\\dev\\dsh-session-sy\\.tmp-import\\lute-cases.json".to_string());
     let text = std::fs::read_to_string(&path).expect("读不到用例文件");
     let cases: Vec<Value> = serde_json::from_str(&text).expect("不是 JSON 数组");
 

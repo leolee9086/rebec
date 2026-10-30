@@ -28,3 +28,9 @@ path = "src/main.rs"
 [profile.release]
 opt-level = 3
 lto = true
+debug = false
+strip = "symbols"
+# 注意：lib 与 bin 同名时，Windows 上 Cargo 会为两者抢同一个 .pdb
+# （rust-lang/cargo#6313）。napi-build 会给 cdylib 加链接参数，PDB 关不掉，
+# 所以构建时会看到 "output filename collision" 警告。它不影响任何产物，
+# 也不要靠改 bin 名来绕——命令就叫 rebec。

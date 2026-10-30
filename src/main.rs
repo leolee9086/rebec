@@ -1,14 +1,15 @@
-//! session-sy：把 DSH 会话日志转成思源 `.sy` 文档，并能转回来。
+//! rebec：把 agent 会话日志转成思源 `.sy` 文档，也能转回来。
 //!
-//! 这是唯一实现。判据只有两个外部系统：
+//! 判据只认外部实现：
 //!   1. 思源自己的解析器（tools/sycheck，调 dataparser.ParseJSON）能读 `.sy`；
-//!   2. 转回来的会话与 DSH 写出的原始 JSONL 逐字段深等。
+//!   2. 转回来的会话与原始 JSONL 逐字段深等；
+//!   3. Markdown 层的树与 Lute 的 RenderJSON 逐字节相等。
 //!
 //! 用法：
-//!   session-sy render <session.jsonl.zstd> <out.sy> [--spin] [--assets DIR]
-//!   session-sy restore <doc.sy> [<session.jsonl.zstd>] [--out <path>]
-//!   session-sy conformance <fixtures.json> [section]
-//!   session-sy parse <markdown>
+//!   rebec render <session.jsonl.zstd> <out.sy> [--spin] [--assets DIR]
+//!   rebec restore <doc.sy> [<session.jsonl.zstd>] [--out <path>]
+//!   rebec conformance <fixtures.json> [section] [--config <preset>]
+//!   rebec parse <markdown> [--config <preset>]
 
 use std::fs;
 use std::process::ExitCode;
@@ -43,10 +44,10 @@ fn main() -> ExitCode {
 
 fn usage() {
     eprintln!("用法:");
-    eprintln!("  session-sy render <session.jsonl.zstd> <out.sy> [--spin] [--assets DIR]");
-    eprintln!("  session-sy restore <doc.sy> [<session.jsonl.zstd>] [--out <path>]");
-    eprintln!("  session-sy conformance <fixtures.json> [section]");
-    eprintln!("  session-sy parse <markdown>");
+    eprintln!("  rebec render <session.jsonl.zstd> <out.sy> [--spin] [--assets DIR]");
+    eprintln!("  rebec restore <doc.sy> [<session.jsonl.zstd>] [--out <path>]");
+    eprintln!("  rebec conformance <fixtures.json> [section] [--config <preset>]");
+    eprintln!("  rebec parse <markdown> [--config <preset>]");
 }
 
 /// 找第一处差异，便于定位；相同返回空串。
