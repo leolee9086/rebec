@@ -35,6 +35,10 @@ pub struct VditorRenderer<'a> {
     heading_ids: Vec<String>,
     /// 当前渲染到第几个标题。
     heading_index: usize,
+    /// Vditor 注释（{{comment}}）的嵌套深度，对应 commentStackDepth。
+    comment_depth: i32,
+    /// 链接引用定义索引：label（解码后）→ (dest, title)。
+    link_ref_defs: std::collections::HashMap<String, (String, String)>,
 }
 
 const HEADING_LEVEL: &[u8] = b" 123456";
@@ -49,13 +53,16 @@ impl<'a> VditorRenderer<'a> {
             disable_tags: 0,
             heading_ids: Vec::new(),
             heading_index: 0,
+            comment_depth: 0,
+            link_ref_defs: std::collections::HashMap::new(),
         }
     }
 
     /// 渲染整棵树。
     pub fn render(mut self, tree: &Value) -> String {
         self.heading_ids = collect_heading_ids(tree);
-        self.walk(tree, &[]);
+        self.link_ref_defs = collect_link_ref_defs(tree);
+        self.walk(tree, &[], None);
         self.out
     }
 
@@ -111,8 +118,8 @@ impl<'a> VditorRenderer<'a> {
 
     // ---------- 遍历 ----------
 
-    fn walk(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
-        let status = self.enter(node, ancestors);
+    fn walk(&mut self, node: &Value, ancestors: &[&Value], previous: Option<&Value>) -> Status {
+        let status = self.enter(node, ancestors, previous);
         if status == Status::Stop {
             return Status::Stop;
         }
@@ -120,17 +127,19 @@ impl<'a> VditorRenderer<'a> {
             if let Some(children) = node.get("Children").and_then(Value::as_array) {
                 let mut chain: Vec<&Value> = ancestors.to_vec();
                 chain.push(node);
+                let mut last: Option<&Value> = None;
                 for child in children {
-                    if self.walk(child, &chain) == Status::Stop {
+                    if self.walk(child, &chain, last) == Status::Stop {
                         return Status::Stop;
                     }
+                    last = Some(child);
                 }
             }
         }
         self.exit(node, ancestors)
     }
 
-    fn enter(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+    fn enter(&mut self, node: &Value, ancestors: &[&Value], previous: Option<&Value>) -> Status {
         let Some(node_type) = node.get("Type").and_then(Value::as_str) else {
             return Status::Continue;
         };
@@ -162,7 +171,7 @@ impl<'a> VditorRenderer<'a> {
             "NodeList" => self.render_list(node, true),
             "NodeListItem" => self.render_list_item(node, true),
             "NodeTaskListItemMarker" => self.render_task_list_item_marker(node),
-            "NodeCodeSpan" => self.render_code_span(node, true),
+            "NodeCodeSpan" => self.render_code_span(node, previous, true),
             "NodeCodeSpanOpenMarker" => Status::Continue,
             "NodeCodeSpanContent" => {
                 let mut tokens = data_bytes(node);
@@ -229,21 +238,54 @@ impl<'a> VditorRenderer<'a> {
                 self.write_byte(b'\n');
                 Status::Continue
             }
-            "NodeLink" => self.render_link(node, true),
+            "NodeLink" => self.render_link(node, previous, true),
             "NodeLinkText" => {
+                // Vditor 渲染器对链接文本也是直接写，不转义
                 let tokens = data_bytes(node);
-                let escaped = html::escape_html(&tokens);
-                self.write(&escaped);
+                self.write(&tokens);
                 Status::Continue
             }
             "NodeLinkDest" | "NodeLinkTitle" | "NodeLinkSpace" => Status::Continue,
-            "NodeImage" => self.render_image(node, true),
+            "NodeImage" => self.render_image(node, previous, true),
             "NodeBang" | "NodeOpenBracket" | "NodeCloseBracket" => Status::Continue,
             "NodeOpenParen" | "NodeCloseParen" | "NodeLess" | "NodeGreater" => Status::Continue,
             "NodeOpenBrace" | "NodeCloseBrace" => Status::Continue,
             "NodeInlineHTML" => {
                 let tokens = data_bytes(node);
-                self.write(&tokens);
+                // 表格单元格里单独的 <br /> 原样输出
+                let in_cell = ancestors
+                    .last()
+                    .and_then(|parent| parent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableCell");
+                if tokens == b"<br />" && in_cell {
+                    self.write(&tokens);
+                    return Status::Continue;
+                }
+                // Vditor 的注释标记原样透传
+                let text = String::from_utf8_lossy(&tokens).into_owned();
+                if text.contains("<span class=\"vditor-comment") {
+                    self.comment_depth += 1;
+                    self.write(&tokens);
+                    return Status::Continue;
+                }
+                if text == "</span>" && self.comment_depth > 0 {
+                    self.comment_depth -= 1;
+                    self.write(&tokens);
+                    return Status::Continue;
+                }
+                let mut buffer = [0u8; 4];
+                let zwsp = ZWSP.encode_utf8(&mut buffer).to_string();
+                let previous = previous_text(previous).replace(CARET, "");
+                if previous.is_empty() || previous == zwsp {
+                    self.write_str(&zwsp);
+                }
+                // 去掉原有零宽空格再补一个
+                let cleaned: String = text.chars().filter(|ch| *ch != ZWSP).collect();
+                self.write_str("<code data-type=\"html-inline\">");
+                let escaped = html::escape_html(format!("{zwsp}{cleaned}").as_bytes());
+                self.write(&escaped);
+                self.write_str("</code>");
                 Status::Continue
             }
             "NodeHTMLBlock" => {
@@ -265,9 +307,35 @@ impl<'a> VditorRenderer<'a> {
                 Status::SkipChildren
             }
             "NodeHTMLEntity" => {
-                let tokens = data_bytes(node);
-                let escaped = html::escape_html(&tokens);
+                // Lute 用单独的 HtmlEntityTokens 字段（JSON 里是 base64）保留原文，
+                // 因为 Data 已经是反转义后的字符了
+                let raw = node
+                    .get("HtmlEntityTokens")
+                    .and_then(Value::as_str)
+                    .map(|text| base64_decode(text))
+                    .unwrap_or_else(|| data_bytes(node));
+                let mut buffer = [0u8; 4];
+                if previous_text(previous).is_empty() {
+                    self.write_str(ZWSP.encode_utf8(&mut buffer));
+                }
+                self.write_str(
+                    "<span class=\"vditor-wysiwyg__block\" data-type=\"html-entity\">",
+                );
+                self.write_str(
+                    "<code data-type=\"html-entity\" style=\"display: none\">",
+                );
+                let mut with_zwsp = Vec::with_capacity(raw.len() + 3);
+                with_zwsp.extend_from_slice(ZWSP.encode_utf8(&mut buffer).as_bytes());
+                with_zwsp.extend_from_slice(&raw);
+                let escaped = html::escape_html(&with_zwsp);
                 self.write(&escaped);
+                self.write_str("</code>");
+                self.write_str(
+                    "<span class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>",
+                );
+                self.write(&raw);
+                self.write_str("</code></span></span>");
+                self.write_str(ZWSP.encode_utf8(&mut buffer));
                 Status::Continue
             }
             "NodeBackslash" => {
@@ -348,8 +416,15 @@ impl<'a> VditorRenderer<'a> {
             }
             "NodeList" => self.render_list(node, false),
             "NodeListItem" => self.render_list_item(node, false),
-            "NodeLink" => self.render_link(node, false),
-            "NodeImage" => self.render_image(node, false),
+            "NodeLink" => self.render_link(node, None, false),
+            "NodeImage" => {
+                // link-ref 形式的图片在 enter 里就收尾了（返回 SkipChildren），
+                // 这里不能再动 disable_tags，否则会变成负数、把后续块全吞掉。
+                if node.get("LinkType").and_then(Value::as_u64).unwrap_or(0) == 3 {
+                    return Status::Continue;
+                }
+                self.render_image(node, None, false)
+            }
             "NodeBackslash" => {
                 if self.disable_tags == 0 {
                     self.write_str("</span>");
@@ -550,13 +625,12 @@ impl<'a> VditorRenderer<'a> {
         Status::Continue
     }
 
-    fn render_code_span(&mut self, node: &Value, entering: bool) -> Status {
+    fn render_code_span(&mut self, node: &Value, previous: Option<&Value>, entering: bool) -> Status {
         if !entering {
             return Status::Continue;
         }
         // 前面没文本就补零宽空格，有字母数字就补空格
-        let previous = previous_sibling_text(node);
-        let previous = previous.replace(CARET, "");
+        let previous = previous_text(previous).replace(CARET, "");
         if previous.is_empty() {
             let mut buffer = [0u8; 4];
             self.write_str(ZWSP.encode_utf8(&mut buffer));
@@ -574,17 +648,22 @@ impl<'a> VditorRenderer<'a> {
         Status::Continue
     }
 
-    fn render_link(&mut self, node: &Value, entering: bool) -> Status {
+    fn render_link(&mut self, node: &Value, previous: Option<&Value>, entering: bool) -> Status {
         // LinkType 3 是链接引用：输出 span 而不是 a（Vditor 要能继续编辑引用）
         let link_type = node.get("LinkType").and_then(Value::as_u64).unwrap_or(0);
         if link_type == 3 {
             if entering {
+                let mut buffer = [0u8; 4];
+                if previous_text(previous).replace(CARET, "").is_empty() {
+                    self.write_str(ZWSP.encode_utf8(&mut buffer));
+                }
                 let label = node
                     .get("LinkRefLabel")
                     .and_then(Value::as_str)
                     .map(|text| String::from_utf8_lossy(&base64_decode(text)).into_owned())
                     .unwrap_or_default();
-                let text = child_tokens(node, "NodeLinkText");
+                // ChildrenByType 是递归的：[*foo* bar] 里 LinkText 在 Emphasis 里
+                let text = deep_child_tokens_opt(node, "NodeLinkText").unwrap_or_default();
                 let text = String::from_utf8_lossy(&text).into_owned();
                 self.tag(
                     "span",
@@ -605,16 +684,12 @@ impl<'a> VditorRenderer<'a> {
             let dest = child_tokens(node, "NodeLinkDest");
             let dest = link_path(&self.options.link_base, &self.options.link_prefix, &dest);
             let mut attrs: Vec<(&str, String)> = Vec::new();
-            attrs.push((
-                "href",
-                String::from_utf8_lossy(&html::escape_html(&dest)).into_owned(),
-            ));
+            // 注意：Vditor 渲染器直接写原值，不做 HTML 转义
+            // （和 HTML 渲染器相反，那边会 escape）
+            attrs.push(("href", String::from_utf8_lossy(&dest).into_owned()));
             if let Some(title) = child_tokens_opt(node, "NodeLinkTitle") {
                 if !title.is_empty() {
-                    attrs.push((
-                        "title",
-                        String::from_utf8_lossy(&html::escape_html(&title)).into_owned(),
-                    ));
+                    attrs.push(("title", String::from_utf8_lossy(&title).into_owned()));
                 }
             }
             self.tag("a", &attrs, false);
@@ -624,8 +699,47 @@ impl<'a> VditorRenderer<'a> {
         Status::Continue
     }
 
-    fn render_image(&mut self, node: &Value, entering: bool) -> Status {
+    fn render_image(&mut self, node: &Value, previous: Option<&Value>, entering: bool) -> Status {
         if entering {
+            // 图片形式的链接引用：Lute 直接从定义里取 dest/title，不转义
+            let link_type = node.get("LinkType").and_then(Value::as_u64).unwrap_or(0);
+            if link_type == 3 {
+                let mut buffer = [0u8; 4];
+                if previous_text(previous).replace(CARET, "").is_empty() {
+                    self.write_str(ZWSP.encode_utf8(&mut buffer));
+                }
+                let label = node
+                    .get("LinkRefLabel")
+                    .and_then(Value::as_str)
+                    .map(|text| String::from_utf8_lossy(&base64_decode(text)).into_owned())
+                    .unwrap_or_default();
+                let (dest, title) = self
+                    .link_ref_defs
+                    .get(&fold_key(&label))
+                    .cloned()
+                    .unwrap_or_default();
+                let dest = link_path(
+                    &self.options.link_base,
+                    &self.options.link_prefix,
+                    dest.as_bytes(),
+                );
+                self.write_str("<img src=\"");
+                self.write(&dest);
+                self.write_str("\" alt=\"");
+                if let Some(alt) = child_tokens_opt(node, "NodeLinkText") {
+                    self.write(&alt);
+                }
+                self.write_byte(b'"');
+                if !title.is_empty() {
+                    self.write_str(" title=\"");
+                    self.write_str(&title);
+                    self.write_byte(b'"');
+                }
+                self.write_str(&format!(
+                    " data-type=\"link-ref\" data-link-label=\"{label}\" />"
+                ));
+                return Status::SkipChildren;
+            }
             if self.disable_tags == 0 {
                 self.write_str("<img src=\"");
                 let dest = child_tokens(node, "NodeLinkDest");
@@ -693,10 +807,12 @@ impl<'a> VditorRenderer<'a> {
         let code_len = tokens.len();
         let code_is_empty = code_len < 1 || tokens == CARET.to_string().into_bytes();
 
-        // 第一个 pre：源码视图
+        // 第一个 pre：源码视图。Lute 的条件是「代码里没有插入符」，
+        // 不是「代码非空」——空代码块配 <wbr> 时反而不隐藏。
+        let has_caret = String::from_utf8_lossy(&tokens).contains(CARET);
         let mut pre_attrs: Vec<(&str, String)> =
             vec![("class", "vditor-wysiwyg__pre".to_string())];
-        if !code_is_empty && self.options.vditor_code_block_preview {
+        if !has_caret && self.options.vditor_code_block_preview {
             pre_attrs.push(("style", "display: none".to_string()));
         }
         self.tag("pre", &pre_attrs, false);
@@ -767,15 +883,32 @@ fn child_tokens(node: &Value, node_type: &str) -> Vec<u8> {
     child_tokens_opt(node, node_type).unwrap_or_default()
 }
 
+/// 对应 Lute 的 ChildByType：**只找直接子节点**。
+///
+/// 别和 ChildrenByType 搞混——那个是递归的（用 Walk 实现）。
+/// 图片里的 dest 必须用这个，否则 ![foo ![bar](/url)](/url2) 会取到内层的 /url。
 fn child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
-    node.get("Children")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|item| item.get("Type").and_then(Value::as_str) == Some(node_type))
-        })
-        .map(data_bytes)
+    let children = node.get("Children").and_then(Value::as_array)?;
+    for child in children {
+        if child.get("Type").and_then(Value::as_str) == Some(node_type) {
+            return Some(data_bytes(child));
+        }
+    }
+    None
+}
+
+/// 对应 Lute 的 ChildrenByType：递归找第一个，用于链接引用的 LinkText。
+fn deep_child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
+    if node.get("Type").and_then(Value::as_str) == Some(node_type) {
+        return Some(data_bytes(node));
+    }
+    let children = node.get("Children").and_then(Value::as_array)?;
+    for child in children {
+        if let Some(tokens) = deep_child_tokens_opt(child, node_type) {
+            return Some(tokens);
+        }
+    }
+    None
 }
 
 /// 列表标记，对应 renderList / renderListItem 里那几个 switch。
@@ -835,10 +968,63 @@ fn trim_space(tokens: &[u8]) -> Vec<u8> {
 }
 
 /// 取前一个兄弟节点的文本，对应 node.PreviousNodeText()。
-fn previous_sibling_text(_node: &Value) -> String {
-    // 树里没有 Previous 指针，这里退化成空串。
-    // 需要时改成在 walk 里维护「上一个写出的文本」。
-    String::new()
+fn previous_text(previous: Option<&Value>) -> String {
+    match previous {
+        Some(node) => heading_text(node),
+        None => String::new(),
+    }
+}
+
+/// 收集链接引用定义：label → (dest, title)。
+fn collect_link_ref_defs(tree: &Value) -> std::collections::HashMap<String, (String, String)> {
+    let mut out = std::collections::HashMap::new();
+    fn walk(node: &Value, out: &mut std::collections::HashMap<String, (String, String)>) {
+        if node.get("Type").and_then(Value::as_str) == Some("NodeLinkRefDef") {
+            let label = data_string(node);
+            let dest = first_link_dest(node);
+            // 注意层级：NodeLinkRefDef -> NodeLink -> NodeLinkTitle，
+            // Lute 用的是 link.ChildByType(NodeLinkTitle)，所以要先拿到 NodeLink
+            let title = find_child_by_type(node, "NodeLink")
+                .and_then(|link| child_tokens_opt(link, "NodeLinkTitle"))
+                .map(|tokens| String::from_utf8_lossy(&tokens).into_owned())
+                .unwrap_or_default();
+            out.insert(fold_key(&label), (dest, title));
+        }
+        if let Some(children) = node.get("Children").and_then(Value::as_array) {
+            for child in children {
+                walk(child, out);
+            }
+        }
+    }
+    walk(tree, &mut out);
+    out
+}
+
+/// 找一个直接子节点，对应 ChildByType 返回节点本身（而不是它的 tokens）。
+fn find_child_by_type<'a>(node: &'a Value, node_type: &str) -> Option<&'a Value> {
+    let children = node.get("Children").and_then(Value::as_array)?;
+    children
+        .iter()
+        .find(|child| child.get("Type").and_then(Value::as_str) == Some(node_type))
+}
+
+/// 对应 Lute 的 linkRefFoldKey：取 SimpleFold 折叠环里最小的字符当键。
+///
+/// 这样 [FOOBAR] 定义和 [foobar] 引用能对上，而 ẞ 和 SS 仍然对不上
+/// （这是 Lute 在 JS 版里的取舍，见 parse/linkrefdef_case_foldjs.go 的注释）。
+fn fold_key(label: &str) -> String {
+    // 暂时只做 ASCII 大写化。Lute 对非 ASCII 还会取 SimpleFold 环的最小字符，
+    // 那需要一张从 Go 导出的表；先看 ASCII 化够不够用。
+    label
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_lowercase() {
+                ch.to_ascii_uppercase()
+            } else {
+                ch
+            }
+        })
+        .collect()
 }
 
 /// 取 NodeLinkRefDef 里第一个 NodeLink 的 NodeLinkDest 文本。

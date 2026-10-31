@@ -1,0 +1,13 @@
+const fs = require('node:fs');
+const vm = require('node:vm');
+const code = fs.readFileSync('D:/dev/vditor/dist/js/lute/lute.min.js', 'utf8');
+globalThis.window = globalThis;
+vm.runInThisContext(code, { filename: 'lute.min.js' });
+const Lute = globalThis.window.Lute ?? globalThis.Lute;
+const engine = Lute.New();
+const md = '[foo](/bar\\* "ti\\*tle")';
+console.log('输入: ' + JSON.stringify(md));
+console.log('JSON: ' + engine.RenderJSON(md));
+console.log('HTML: ' + JSON.stringify(engine.Md2HTML(md)));
+engine.SetVditorWYSIWYG(true);
+console.log('VDOM: ' + JSON.stringify(engine.Md2VditorDOM(md)));

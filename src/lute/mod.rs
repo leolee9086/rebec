@@ -212,9 +212,9 @@ impl Lute {
         if !source.ends_with('\n') {
             source.push('\n');
         }
-        let mut options = self.parse_options.clone();
-        options.vditor_wysiwyg = true;
-        let tree = md::parse_with(&source, &options);
+        // 注意：不要设 vditor_wysiwyg。那个开关会让解析器保留链接目标里的反斜杠，
+        // 而 Vditor 的 setLute 从来不设它——设了就和真实使用不一致。
+        let tree = md::parse_with(&source, &self.parse_options);
         vditor::VditorRenderer::new(&self.render_options).render(&tree)
     }
 
