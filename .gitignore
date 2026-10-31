@@ -6,3 +6,6 @@ node_modules/
 
 # Go 探针编译出来的二进制
 *.exe
+
+# 临时用例文件（单条调试用）
+.tmp-*.json
