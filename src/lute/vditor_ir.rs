@@ -9,7 +9,10 @@ use serde_json::Value;
 
 use super::html;
 use super::options::RenderOptions;
-use super::render_base::{base64_decode, data_bytes, data_string, Renderer, Status, Writer};
+use super::render_base::{
+    base64_decode, child_tokens, child_tokens_opt, data_bytes, data_string, find_child_by_type,
+    no_highlight, node_text, trim_space, Renderer, Status, Writer,
+};
 
 const CARET: char = '\u{2038}';
 const ZWSP: char = '\u{200b}';
@@ -21,6 +24,102 @@ pub struct IrRenderer<'a> {
     heading_ids: Vec<String>,
     heading_index: usize,
     link_ref_defs: std::collections::HashMap<String, (String, String)>,
+    /// 图片渲染时把插入符从后一段文本挪到前面，标记一下让 render_text 删掉原来那个。
+    skip_next_caret: bool,
+}
+
+/// 父节点是链接或图片，而且是引用形式（LinkType 3）。
+///
+/// Lute 在 renderImage 里会把引用形式的括号、目标、标题这些孩子直接从树里删掉，
+/// 所以这些孩子节点在 IR 模式下什么都不输出。图片也得算进来——
+/// 一开始只判断了 NodeLink，导致图片的 link-ref 形式多输出一堆括号。
+fn is_link_ref_parent(ancestors: &[&Value]) -> bool {
+    let Some(parent) = ancestors.last() else {
+        return false;
+    };
+    let node_type = parent.get("Type").and_then(Value::as_str).unwrap_or("");
+    let link_type = parent.get("LinkType").and_then(Value::as_u64).unwrap_or(0);
+    (node_type == "NodeLink" || node_type == "NodeImage") && link_type == 3
+}
+
+/// 前一个兄弟的 ir_text，对应 node.PreviousNodeText()。
+fn previous_ir_text(previous: Option<&Value>) -> String {
+    match previous {
+        Some(node) => ir_text(node),
+        None => String::new(),
+    }
+}
+
+/// 对应 VditorIRRenderer.Text()：比 ast.Node.Text() 收得更多。
+///
+/// 除了文本节点，它还算上链接目标、链接标题、代码块内容、HTML 块、emoji 别名，
+/// 以及代码块的语言标记（CodeBlockInfo）和链接引用的标签（LinkRefLabel）——
+/// 后两个在 JSON 里是 base64。这个差别直接影响 --expand 类的判定。
+fn ir_text(node: &Value) -> String {
+    fn visit(node: &Value, out: &mut String) {
+        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        match node_type {
+            "NodeText" | "NodeLinkText" | "NodeLinkDest" | "NodeLinkTitle"
+            | "NodeCodeBlockCode" | "NodeCodeSpanContent" | "NodeInlineMathContent"
+            | "NodeMathBlockContent" | "NodeYamlFrontMatterContent" | "NodeHTMLBlock"
+            | "NodeInlineHTML" | "NodeEmojiAlias" => {
+                out.push_str(node.get("Data").and_then(Value::as_str).unwrap_or(""));
+            }
+            "NodeCodeBlockFenceInfoMarker" => {
+                if let Some(info) = node.get("CodeBlockInfo").and_then(Value::as_str) {
+                    out.push_str(&String::from_utf8_lossy(&base64_decode(info)));
+                }
+            }
+            "NodeLink" => {
+                let link_type = node.get("LinkType").and_then(Value::as_u64).unwrap_or(0);
+                if link_type == 3 {
+                    if let Some(label) = node.get("LinkRefLabel").and_then(Value::as_str) {
+                        out.push_str(&String::from_utf8_lossy(&base64_decode(label)));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(children) = node.get("Children").and_then(Value::as_array) {
+            for child in children {
+                visit(child, out);
+            }
+        }
+    }
+    let mut out = String::new();
+    visit(node, &mut out);
+    out
+}
+
+/// 对应 setextHeadingLen：按最后一行的显示宽度算（非 ASCII 算 2），空则 3。
+fn setext_heading_len(node: &Value) -> usize {
+    fn visit(node: &Value, out: &mut String) {
+        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        if node_type == "NodeText" || node_type == "NodeLinkText" || node_type == "NodeSoftBreak" {
+            out.push_str(node.get("Data").and_then(Value::as_str).unwrap_or(""));
+        }
+        if let Some(children) = node.get("Children").and_then(Value::as_array) {
+            for child in children {
+                visit(child, out);
+            }
+        }
+    }
+    let mut content = String::new();
+    visit(node, &mut content);
+    let content = content.replace(CARET, "");
+    let last_line = content.split('\n').next_back().unwrap_or("");
+    let mut len = 0usize;
+    for ch in last_line.chars() {
+        if ch.len_utf8() > 1 {
+            len += 2;
+        } else {
+            len += 1;
+        }
+    }
+    if len == 0 {
+        len = 3;
+    }
+    len
 }
 
 impl<'a> Renderer for IrRenderer<'a> {
@@ -53,6 +152,7 @@ impl<'a> IrRenderer<'a> {
             heading_ids: Vec::new(),
             heading_index: 0,
             link_ref_defs: std::collections::HashMap::new(),
+            skip_next_caret: false,
         }
     }
 
@@ -114,18 +214,23 @@ impl<'a> IrRenderer<'a> {
             "NodeParagraph" => self.render_paragraph(ancestors, true),
             "NodeText" => self.render_text(node),
             "NodeHeading" => self.render_heading(node, true),
-            "NodeHeadingC8hMarker" => {
-                // IR 的标题标记单独输出，带 heading-marker 类
-                let level = ancestors
-                    .last()
-                    .and_then(|parent| parent.get("HeadingLevel"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1);
-                let marker = format!("#{} ", "#".repeat((level.saturating_sub(1)) as usize));
-                self.marker_span("vditor-ir__marker--heading", &marker);
+            // IR 里 # 标记由 render_heading 自己输出，这里什么都不做
+            "NodeHeadingC8hMarker" => Status::Continue,
+            "NodeHeadingID" => {
+                let tokens = data_bytes(node);
+                let text = String::from_utf8_lossy(&tokens).into_owned();
+                self.tag(
+                    "span",
+                    &[
+                        ("data-type", "heading-id".to_string()),
+                        ("class", "vditor-ir__marker".to_string()),
+                    ],
+                    false,
+                );
+                self.write_str(&format!(" {{{text}}}"));
+                self.tag("/span", &[], false);
                 Status::Continue
             }
-            "NodeHeadingID" => Status::Continue,
             "NodeThematicBreak" => {
                 self.tag("hr", &[("data-block", "0".to_string())], true);
                 Status::Continue
@@ -136,10 +241,8 @@ impl<'a> IrRenderer<'a> {
                 }
                 Status::Continue
             }
-            "NodeBlockquoteMarker" => {
-                self.marker_span("", ">");
-                Status::Continue
-            }
+            // IR 里引用标记不输出
+            "NodeBlockquoteMarker" => Status::Continue,
             "NodeList" => self.render_list(node, true),
             "NodeListItem" => self.render_list_item(node, true),
             "NodeTaskListItemMarker" => self.render_task_list_item_marker(node),
@@ -187,10 +290,11 @@ impl<'a> IrRenderer<'a> {
                 self.marker_span("", &marker);
                 Status::Continue
             }
-            "NodeEmphasis" | "NodeStrong" | "NodeLink" | "NodeImage" => {
+            "NodeEmphasis" | "NodeStrong" | "NodeLink" => {
                 self.render_span_node(node, previous, next);
                 Status::Continue
             }
+            "NodeImage" => self.render_image(node, previous, next, true),
             "NodeEmA6kOpenMarker" => {
                 self.marker_span("vditor-ir__marker--bi", "*");
                 self.tag("em", &[("data-newline", "1".to_string())], false);
@@ -242,17 +346,7 @@ impl<'a> IrRenderer<'a> {
             "NodeLinkText" => self.render_link_text(node, ancestors),
             "NodeLinkDest" => {
                 // 链接引用形式（LinkType 3）不输出目标
-                let parent_type = ancestors
-                    .last()
-                    .and_then(|parent| parent.get("Type"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let link_type = ancestors
-                    .last()
-                    .and_then(|parent| parent.get("LinkType"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                if parent_type == "NodeLink" && link_type == 3 {
+                if is_link_ref_parent(ancestors) {
                     return Status::Continue;
                 }
                 let tokens = data_bytes(node);
@@ -262,31 +356,101 @@ impl<'a> IrRenderer<'a> {
                 Status::Continue
             }
             "NodeLinkTitle" => {
+                // 链接引用形式不输出标题
+                let parent = ancestors.last().copied();
+                if parent.and_then(|p| p.get("Type")).and_then(Value::as_str) == Some("NodeLink")
+                    && parent
+                        .and_then(|p| p.get("LinkType"))
+                        .and_then(Value::as_u64)
+                        == Some(3)
+                {
+                    return Status::Continue;
+                }
+                // 注意：Lute 这里不转义，原文两边加双引号
                 let tokens = data_bytes(node);
-                let escaped = html::escape_html(&tokens);
-                let text = String::from_utf8_lossy(&escaped).into_owned();
-                self.marker_span("vditor-ir__marker--link", &text);
+                let text = String::from_utf8_lossy(&tokens).into_owned();
+                self.tag(
+                    "span",
+                    &[(
+                        "class",
+                        "vditor-ir__marker vditor-ir__marker--title".to_string(),
+                    )],
+                    false,
+                );
+                self.write_byte(b'"');
+                self.write_str(&text);
+                self.write_byte(b'"');
+                self.tag("/span", &[], false);
                 Status::Continue
             }
             "NodeLinkSpace" => {
-                self.marker_span("vditor-ir__marker--link", " ");
+                // 链接引用形式不输出
+                let parent = ancestors.last().copied();
+                if parent.and_then(|p| p.get("Type")).and_then(Value::as_str) == Some("NodeLink")
+                    && parent
+                        .and_then(|p| p.get("LinkType"))
+                        .and_then(Value::as_u64)
+                        == Some(3)
+                {
+                    return Status::Continue;
+                }
+                // 注意是裸空格，不包 span
+                self.write_byte(b' ');
                 Status::Continue
             }
             "NodeBang" => {
                 self.marker_span("", "!");
                 Status::Continue
             }
-            "NodeOpenBracket" | "NodeCloseBracket" => {
-                let token = if node_type == "NodeOpenBracket" { "[" } else { "]" };
-                self.marker_span("vditor-ir__marker--bracket", token);
+            "NodeOpenBracket" => {
+                self.marker_span("vditor-ir__marker--bracket", "[");
                 Status::Continue
             }
-            "NodeOpenParen" => {
-                self.marker_span("vditor-ir__marker--paren", "(");
+            "NodeCloseBracket" => {
+                self.marker_span("vditor-ir__marker--bracket", "]");
+                // 链接引用时把标签补在后面，标签和正文不同才补
+                let parent = ancestors.last().copied();
+                let link_type = parent
+                    .and_then(|p| p.get("LinkType"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                if link_type == 3 {
+                    if let Some(link) = parent {
+                        let label = link
+                            .get("LinkRefLabel")
+                            .and_then(Value::as_str)
+                            .map(|text| base64_decode(text))
+                            .unwrap_or_default();
+                        let link_text = child_tokens_opt(link, "NodeLinkText").unwrap_or_default();
+                        let same = label
+                            .iter()
+                            .map(|byte| byte.to_ascii_lowercase())
+                            .eq(link_text.iter().map(|byte| byte.to_ascii_lowercase()));
+                        if !same {
+                            self.tag(
+                                "span",
+                                &[(
+                                    "class",
+                                    "vditor-ir__marker vditor-ir__marker--link".to_string(),
+                                )],
+                                false,
+                            );
+                            self.write_byte(b'[');
+                            self.write(&label);
+                            self.write_byte(b']');
+                            self.tag("/span", &[], false);
+                        }
+                    }
+                }
                 Status::Continue
             }
-            "NodeCloseParen" => {
-                self.marker_span("vditor-ir__marker--paren", ")");
+            "NodeOpenParen" | "NodeCloseParen" => {
+                // 链接引用形式不输出括号
+                if is_link_ref_parent(ancestors) {
+                    return Status::Continue;
+                }
+                let token = if node_type == "NodeOpenParen" { "(" } else { ")" };
+                self.marker_span("vditor-ir__marker--paren", token);
                 Status::Continue
             }
             "NodeOpenBrace" => {
@@ -297,21 +461,57 @@ impl<'a> IrRenderer<'a> {
                 self.marker_span("vditor-ir__marker--brace", "}");
                 Status::Continue
             }
-            "NodeLess" | "NodeGreater" | "NodeHTMLEntity" | "NodeBackslashContent" => {
+            "NodeLess" | "NodeGreater" | "NodeBackslashContent" => {
                 let tokens = data_bytes(node);
                 let escaped = html::escape_html(&tokens);
                 self.write(&escaped);
                 Status::Continue
             }
+            "NodeHTMLEntity" => {
+                // Lute 用单独的 HtmlEntityTokens 字段（JSON 里 base64）保留原文
+                let raw = node
+                    .get("HtmlEntityTokens")
+                    .and_then(Value::as_str)
+                    .map(|text| base64_decode(text))
+                    .unwrap_or_else(|| data_bytes(node));
+                self.render_span_node(node, previous, next);
+                self.tag(
+                    "code",
+                    &[
+                        ("data-newline", "1".to_string()),
+                        (
+                            "class",
+                            "vditor-ir__marker vditor-ir__marker--pre".to_string(),
+                        ),
+                        ("data-type", "html-entity".to_string()),
+                    ],
+                    false,
+                );
+                let escaped = html::escape_html(&raw);
+                self.write(&escaped);
+                self.tag("/code", &[], false);
+                self.tag(
+                    "span",
+                    &[
+                        ("class", "vditor-ir__preview".to_string()),
+                        ("data-render", "2".to_string()),
+                    ],
+                    false,
+                );
+                self.tag("code", &[], false);
+                self.write(&raw);
+                self.tag("/code", &[], false);
+                self.tag("/span", &[], false);
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
             "NodeBackslash" => {
-                self.marker_span("", "\\");
+                self.render_span_node(node, previous, next);
+                self.marker_span("vditor-ir__marker--bi", "\\");
                 Status::Continue
             }
             "NodeInlineHTML" => {
-                let tokens = data_bytes(node);
-                let escaped = html::escape_html(&tokens);
-                let text = String::from_utf8_lossy(&escaped).into_owned();
-                self.marker_span("", &text);
+                self.render_inline_html(node, ancestors, previous, next);
                 Status::Continue
             }
             "NodeHTMLBlock" => self.render_html_block(node),
@@ -374,24 +574,51 @@ impl<'a> IrRenderer<'a> {
                 Status::Continue
             }
             "NodeCodeBlockCode" => self.render_code_block_code(node, ancestors),
-            "NodeYamlFrontMatter" => Status::Continue,
+            "NodeYamlFrontMatter" => {
+                self.render_div_node(node);
+                Status::Continue
+            }
             "NodeYamlFrontMatterOpenMarker" => {
-                self.write_str("<div data-block=\"0\" data-type=\"yaml-front-matter\" class=\"vditor-ir__node\">");
+                self.tag(
+                    "span",
+                    &[("data-type", "yaml-front-matter-open-marker".to_string())],
+                    false,
+                );
+                self.write_str("---");
+                self.tag("/span", &[], false);
                 Status::Continue
             }
             "NodeYamlFrontMatterContent" => {
-                let tokens = data_bytes(node);
-                if tokens.is_empty() {
+                let tokens = trim_space(&data_bytes(node));
+                let caret_bytes = CARET.to_string().into_bytes();
+                let is_empty = tokens.is_empty() || tokens == caret_bytes;
+                self.tag("pre", &[("class", "vditor-ir__marker--pre".to_string())], false);
+                self.tag(
+                    "code",
+                    &[
+                        ("data-type", "yaml-front-matter".to_string()),
+                        ("class", "language-yaml".to_string()),
+                    ],
+                    false,
+                );
+                if is_empty {
                     self.write_str(FRONT_END_CARET);
                     self.write_byte(b'\n');
                 } else {
                     let escaped = html::escape_html(&tokens);
                     self.write(&escaped);
                 }
+                self.write_str("</code></pre>");
                 Status::Continue
             }
             "NodeYamlFrontMatterCloseMarker" => {
-                self.write_str("</div>");
+                self.tag(
+                    "span",
+                    &[("data-type", "yaml-front-matter-close-marker".to_string())],
+                    false,
+                );
+                self.write_str("---");
+                self.tag("/span", &[], false);
                 Status::Continue
             }
             _ => Status::Continue,
@@ -413,15 +640,21 @@ impl<'a> IrRenderer<'a> {
             }
             "NodeList" => self.render_list(node, false),
             "NodeListItem" => self.render_list_item(node, false),
-            "NodeEmphasis" | "NodeStrong" | "NodeLink" | "NodeImage" | "NodeCodeSpan" => {
+            "NodeEmphasis" | "NodeStrong" | "NodeLink" | "NodeCodeSpan" | "NodeBackslash" => {
                 self.tag("/span", &[], false);
                 Status::Continue
             }
+            "NodeImage" => self.render_image(node, None, None, false),
             "NodeCodeBlock" => self.render_code_block(node, false),
             "NodeLinkRefDefBlock" => {
                 if self.writer.disable_tags == 0 {
                     self.write_str("</div>");
                 }
+                Status::Continue
+            }
+            // 对应 renderYamlFrontMatter 的 exiting，直接写不收 disable_tags
+            "NodeYamlFrontMatter" => {
+                self.write_str("</div>");
                 Status::Continue
             }
             _ => Status::Continue,
@@ -454,6 +687,14 @@ impl<'a> IrRenderer<'a> {
 
     fn render_text(&mut self, node: &Value) -> Status {
         let mut tokens = data_bytes(node);
+        // 图片把插入符挪到前面去了，这里要把它从开头删掉
+        if self.skip_next_caret {
+            self.skip_next_caret = false;
+            let caret_bytes = CARET.to_string().into_bytes();
+            if tokens.starts_with(&caret_bytes) {
+                tokens.drain(..caret_bytes.len());
+            }
+        }
         if self.options.fix_term_typo {
             super::options::fix_term_typo(&mut tokens, &self.options.terms);
         }
@@ -478,17 +719,33 @@ impl<'a> IrRenderer<'a> {
             .unwrap_or(1)
             .clamp(1, 6) as usize;
         let tag = HEADING_LEVEL[level] as char;
+        let setext = node
+            .get("HeadingSetext")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if entering {
-            let id = self
-                .heading_ids
-                .get(self.heading_index)
-                .cloned()
+            // 正文或显式 ID 里有插入符时整块展开
+            let text = node_text(node);
+            let id_tokens = find_child_by_type(node, "NodeHeadingID")
+                .map(data_bytes)
                 .unwrap_or_default();
+            let id_text = String::from_utf8_lossy(&id_tokens).into_owned();
+            let expand = text.contains(CARET) || id_text.contains(CARET);
+            let class = if expand {
+                "vditor-ir__node vditor-ir__node--expand"
+            } else {
+                "vditor-ir__node"
+            };
+            // 有显式 {#id} 就用原文，否则用预先算好的规范化 id
+            let id = if id_text.is_empty() {
+                self.heading_ids
+                    .get(self.heading_index)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                id_text
+            };
             self.heading_index += 1;
-            let setext = node
-                .get("HeadingSetext")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let marker = if !setext {
                 "#"
             } else if level == 1 {
@@ -497,9 +754,45 @@ impl<'a> IrRenderer<'a> {
                 "-"
             };
             self.write_str(&format!(
-                "<h{tag} data-block=\"0\" class=\"vditor-ir__node\" id=\"ir-{id}\" data-marker=\"{marker}\">"
+                "<h{tag} data-block=\"0\" class=\"{class}\" id=\"ir-{id}\" data-marker=\"{marker}\">"
             ));
+            // 非 setext 的 # 标记在开头输出
+            if !setext {
+                self.tag(
+                    "span",
+                    &[
+                        (
+                            "class",
+                            "vditor-ir__marker vditor-ir__marker--heading".to_string(),
+                        ),
+                        ("data-type", "heading-marker".to_string()),
+                    ],
+                    false,
+                );
+                self.write_str(&format!("{} ", "#".repeat(level)));
+                self.tag("/span", &[], false);
+            }
         } else {
+            // setext 的横线在关闭标签前补
+            if setext {
+                self.tag(
+                    "span",
+                    &[
+                        (
+                            "class",
+                            "vditor-ir__marker vditor-ir__marker--heading".to_string(),
+                        ),
+                        ("data-type", "heading-marker".to_string()),
+                        ("data-render", "2".to_string()),
+                    ],
+                    false,
+                );
+                self.newline();
+                let len = setext_heading_len(node);
+                let line = if level == 1 { "=" } else { "-" };
+                self.write_str(&line.repeat(len));
+                self.tag("/span", &[], false);
+            }
             self.write_str(&format!("</h{tag}>"));
         }
         Status::Continue
@@ -531,12 +824,12 @@ impl<'a> IrRenderer<'a> {
             "NodeBackslash" => "backslash",
             _ => "inline-node",
         };
-        let text = super::render_base::node_text(node);
-        let class = if text.contains(CARET) || super::render_base::previous_text(previous).ends_with(CARET) {
+        let text = ir_text(node);
+        let class = if text.contains(CARET) || previous_ir_text(previous).ends_with(CARET) {
             "vditor-ir__node vditor-ir__node--expand"
         } else {
             match next {
-                Some(follow) if super::render_base::node_text(follow).starts_with(CARET) => {
+                Some(follow) if ir_text(follow).starts_with(CARET) => {
                     "vditor-ir__node vditor-ir__node--expand"
                 }
                 _ => "vditor-ir__node",
@@ -647,7 +940,7 @@ impl<'a> IrRenderer<'a> {
         }
         let tokens = data_bytes(node);
         let trimmed = super::render_base::trim_space(&tokens);
-        self.write_str("<div data-block=\"0\" data-type=\"html-block\" class=\"vditor-ir__node\">");
+        self.render_div_node(node);
         self.write_str("<pre class=\"vditor-ir__marker--pre vditor-ir__marker\">");
         self.write_str("<code data-type=\"html-block\">");
         let escaped = html::escape_html(&trimmed);
@@ -659,9 +952,206 @@ impl<'a> IrRenderer<'a> {
         Status::SkipChildren
     }
 
-    fn render_code_block(&mut self, _node: &Value, entering: bool) -> Status {
+    /// 对应 renderImage。
+    ///
+    /// 两个和别处不同的地方：
+    /// - 属性顺序是 class 在前、data-type 在后（不走 renderSpanNode）
+    /// - 链接引用形式的图片，src 要去引用定义里找，不能用自己的 LinkDest
+    fn render_image(
+        &mut self,
+        node: &Value,
+        previous: Option<&Value>,
+        next: Option<&Value>,
+        entering: bool,
+    ) -> Status {
+        let need_reset_caret = next
+            .map(|follow| {
+                follow.get("Type").and_then(Value::as_str) == Some("NodeText")
+                    && follow
+                        .get("Data")
+                        .and_then(Value::as_str)
+                        .map(|text| text.starts_with(CARET))
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false);
+
         if entering {
-            self.write_str("<div data-block=\"0\" data-type=\"code-block\" class=\"vditor-ir__node\">");
+            let text = ir_text(node);
+            let mut class = "vditor-ir__node".to_string();
+            if text.contains(CARET) || need_reset_caret {
+                class.push_str(" vditor-ir__node--expand");
+            }
+            self.tag(
+                "span",
+                &[("class", class), ("data-type", "img".to_string())],
+                false,
+            );
+            return Status::Continue;
+        }
+
+        // 插入符要从后面的文本挪到图片前面
+        if need_reset_caret {
+            self.write_str(&CARET.to_string());
+            self.skip_next_caret = true;
+        }
+
+        let link_type = node.get("LinkType").and_then(Value::as_u64).unwrap_or(0);
+        let dest = if link_type == 3 {
+            // 引用定义里找：LinkRefLabel 是 base64
+            let label = node
+                .get("LinkRefLabel")
+                .and_then(Value::as_str)
+                .map(|text| String::from_utf8_lossy(&base64_decode(text)).into_owned())
+                .unwrap_or_default();
+            self.link_ref_defs
+                .get(&super::render_base::fold_key(&label))
+                .map(|(dest, _)| dest.clone())
+                .unwrap_or_default()
+        } else {
+            String::from_utf8_lossy(&child_tokens(node, "NodeLinkDest")).into_owned()
+        };
+        let dest = super::render_base::link_path(
+            &self.options.link_base,
+            &self.options.link_prefix,
+            dest.as_bytes(),
+        );
+        let dest = String::from_utf8_lossy(&dest).replace(CARET, "");
+
+        let mut attrs: Vec<(&str, String)> = vec![("src", dest)];
+        let alt = child_tokens_opt(node, "NodeLinkText").unwrap_or_default();
+        if !alt.is_empty() {
+            let alt_text = String::from_utf8_lossy(&alt).replace(CARET, "");
+            attrs.push(("alt", alt_text));
+        }
+        self.tag("img", &attrs, true);
+        self.tag("/span", &[], false);
+        Status::Continue
+    }
+
+    /// 对应 renderInlineHTML。kbd 的配对和表格里的 <br> 占位都照抄。
+    fn render_inline_html(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) {
+        let tokens = data_bytes(node);
+        let trimmed = trim_space(&tokens);
+        // 表格单元格里的 <br> 直接输出，不包 marker
+        let in_table_cell = ancestors
+            .last()
+            .and_then(|parent| parent.get("Type"))
+            .and_then(Value::as_str)
+            == Some("NodeTableCell");
+        if in_table_cell
+            && (trimmed.eq_ignore_ascii_case(b"<br>")
+                || trimmed.eq_ignore_ascii_case(b"<br/>")
+                || trimmed.eq_ignore_ascii_case(b"<br />"))
+        {
+            self.tag("br", &[], true);
+            return;
+        }
+
+        let open_kbd = tokens == b"<kbd>";
+        let close_kbd = tokens == b"</kbd>";
+        // 配对检查：往后找 </kbd>，往前找 <kbd>
+        let match_close = |target: &[u8]| -> bool {
+            let Some(parent) = ancestors.last() else {
+                return false;
+            };
+            let Some(siblings) = parent.get("Children").and_then(Value::as_array) else {
+                return false;
+            };
+            let Some(pos) = siblings
+                .iter()
+                .position(|item| std::ptr::eq(item, node))
+            else {
+                return false;
+            };
+            siblings[pos + 1..].iter().any(|item| {
+                item.get("Type").and_then(Value::as_str) == Some("NodeInlineHTML")
+                    && item.get("Data").and_then(Value::as_str) == Some(&String::from_utf8_lossy(target))
+            })
+        };
+        let match_open = |target: &[u8]| -> bool {
+            let Some(parent) = ancestors.last() else {
+                return false;
+            };
+            let Some(siblings) = parent.get("Children").and_then(Value::as_array) else {
+                return false;
+            };
+            let Some(pos) = siblings
+                .iter()
+                .position(|item| std::ptr::eq(item, node))
+            else {
+                return false;
+            };
+            siblings[..pos].iter().any(|item| {
+                item.get("Type").and_then(Value::as_str) == Some("NodeInlineHTML")
+                    && item.get("Data").and_then(Value::as_str) == Some(&String::from_utf8_lossy(target))
+            })
+        };
+
+        if open_kbd && match_close(b"</kbd>") {
+            // 开标签有配对：先输包装再开一个 kbd
+            self.write_inline_html_code(&tokens, node, previous, next);
+            self.tag("kbd", &[], false);
+            return;
+        }
+        if close_kbd && match_open(b"<kbd>") {
+            // 闭标签有配对：先关 kbd 再输包装
+            self.tag("/kbd", &[], false);
+            self.write_inline_html_code(&tokens, node, previous, next);
+            return;
+        }
+        self.write_inline_html_code(&tokens, node, previous, next);
+    }
+
+    /// renderSpanNode + code.vditor-ir__marker + 转义后的原文 + 收尾。
+    fn write_inline_html_code(
+        &mut self,
+        tokens: &[u8],
+        node: &Value,
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) {
+        self.render_span_node(node, previous, next);
+        self.tag("code", &[("class", "vditor-ir__marker".to_string())], false);
+        let escaped = html::escape_html(tokens);
+        self.write(&escaped);
+        self.tag("/code", &[], false);
+        self.tag("/span", &[], false);
+    }
+
+    /// 对应 renderDivNode：块级容器，含插入符时整块展开。
+    fn render_div_node(&mut self, node: &Value) {
+        let text = ir_text(node);
+        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        let data_type = match node_type {
+            "NodeCodeBlock" => Some("code-block"),
+            "NodeHTMLBlock" => Some("html-block"),
+            "NodeMathBlock" => Some("math-block"),
+            "NodeYamlFrontMatter" => Some("yaml-front-matter"),
+            _ => None,
+        };
+        let class = if text.contains(CARET) {
+            "vditor-ir__node vditor-ir__node--expand"
+        } else {
+            "vditor-ir__node"
+        };
+        // 属性顺序要和 Lute 一致：data-block、data-type、class
+        let mut attrs: Vec<(&str, String)> = vec![("data-block", "0".to_string())];
+        if let Some(value) = data_type {
+            attrs.push(("data-type", value.to_string()));
+        }
+        attrs.push(("class", class.to_string()));
+        self.tag("div", &attrs, false);
+    }
+
+    fn render_code_block(&mut self, node: &Value, entering: bool) -> Status {
+        if entering {
+            self.render_div_node(node);
         } else {
             self.write_str("</div>");
         }
