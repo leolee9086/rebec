@@ -10,6 +10,7 @@ pub mod html;
 pub mod node_id;
 pub mod options;
 pub mod render;
+pub mod render_base;
 pub mod space;
 pub mod vditor;
 pub mod vditor_ir;

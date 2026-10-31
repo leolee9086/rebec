@@ -8,21 +8,16 @@
 use serde_json::Value;
 
 use super::options::RenderOptions;
-
-/// 遍历状态，对应 ast.WalkStatus。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Status {
-    Stop,
-    SkipChildren,
-    Continue,
-}
+use super::render_base::{
+    base64_decode, child_tokens, child_tokens_opt, data_bytes, data_string, first_child_tokens,
+    is_task_list_item, link_path, no_highlight, task_list_item_checked,
+    Status, Writer,
+};
 
 /// HTML 渲染器。
 pub struct HtmlRenderer<'a> {
     options: &'a RenderOptions,
-    out: String,
-    last_out: u8,
-    disable_tags: i32,
+    writer: Writer,
 }
 
 /// 标题层级查表，对应 Lute 的 const headingLevel = " 123456"。
@@ -32,93 +27,59 @@ impl<'a> HtmlRenderer<'a> {
     pub fn new(options: &'a RenderOptions) -> Self {
         Self {
             options,
-            out: String::with_capacity(4096),
-            last_out: b'\n',
-            disable_tags: 0,
+            writer: Writer::new(),
         }
     }
 
     /// 渲染整棵树，对应 HtmlRenderer.Render()。
     pub fn render(mut self, tree: &Value) -> String {
-        self.walk(tree, &[]);
-        self.out
+        self.walk(tree, &[], None, None);
+        self.writer.out
     }
 
-    // ---------- 输出原语 ----------
+    // ---------- 输出原语（转发到共用底座，见 render_base.rs） ----------
 
     fn write(&mut self, content: &[u8]) {
-        if let Some(last) = content.last() {
-            self.out.push_str(&String::from_utf8_lossy(content));
-            self.last_out = *last;
-        }
+        self.writer.write(content);
     }
 
     fn write_str(&mut self, content: &str) {
-        if let Some(last) = content.as_bytes().last() {
-            self.out.push_str(content);
-            self.last_out = *last;
-        }
+        self.writer.write_str(content);
     }
 
     fn write_byte(&mut self, byte: u8) {
-        self.out.push(byte as char);
-        self.last_out = byte;
+        self.writer.write_byte(byte);
     }
 
-    /// 对应 Newline：只在最新输出不是换行时写一个。
     fn newline(&mut self) {
-        if self.last_out != b'\n' {
-            self.out.push('\n');
-            self.last_out = b'\n';
-        }
+        self.writer.newline();
     }
 
-    /// 对应 Tag：输出一个标签。DisableTags 大于 0 时整个跳过。
     fn tag(&mut self, name: &str, attrs: &[(&str, String)], self_closing: bool) {
-        if self.disable_tags > 0 {
-            return;
-        }
-        let mut text = String::with_capacity(name.len() + 16);
-        text.push('<');
-        text.push_str(name);
-        for (key, value) in attrs {
-            text.push(' ');
-            text.push_str(key);
-            text.push_str("=\"");
-            text.push_str(value);
-            text.push('"');
-        }
-        if self_closing {
-            text.push_str(" /");
-        }
-        text.push('>');
-        self.write_str(&text);
+        self.writer.tag(name, attrs, self_closing);
     }
 
     // ---------- 遍历 ----------
 
-    fn walk(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
-        let status = self.enter(node, ancestors);
-        if status == Status::Stop {
-            return Status::Stop;
-        }
-        if status != Status::SkipChildren {
-            if let Some(children) = node.get("Children").and_then(Value::as_array) {
-                let mut chain: Vec<&Value> = ancestors.to_vec();
-                chain.push(node);
-                for child in children {
-                    if self.walk(child, &chain) == Status::Stop {
-                        return Status::Stop;
-                    }
-                }
-            }
-        }
-        self.exit(node, ancestors)
+    fn walk(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) -> Status {
+        super::render_base::walk(self, node, ancestors, previous, next)
     }
 
     // ---------- 节点分发 ----------
 
-    fn enter(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+    fn enter(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        _previous: Option<&Value>,
+        _next: Option<&Value>,
+    ) -> Status {
         let Some(node_type) = node.get("Type").and_then(Value::as_str) else {
             return Status::Continue;
         };
@@ -476,7 +437,7 @@ impl<'a> HtmlRenderer<'a> {
     /// 对应 renderImage。
     fn render_image(&mut self, node: &Value, entering: bool) -> Status {
         if entering {
-            if self.disable_tags == 0 {
+            if self.writer.disable_tags == 0 {
                 self.write_str("<img src=\"");
                 let dest = child_tokens(node, "NodeLinkDest");
                 let dest = link_path(&self.options.link_base, &self.options.link_prefix, &dest);
@@ -489,11 +450,11 @@ impl<'a> HtmlRenderer<'a> {
                 self.write(&escaped);
                 self.write_str("\" alt=\"");
             }
-            self.disable_tags += 1;
+            self.writer.disable_tags += 1;
             return Status::Continue;
         }
-        self.disable_tags -= 1;
-        if self.disable_tags == 0 {
+        self.writer.disable_tags -= 1;
+        if self.writer.disable_tags == 0 {
             self.write_byte(b'"');
             if let Some(title) = child_tokens_opt(node, "NodeLinkTitle") {
                 if !title.is_empty() {
@@ -583,45 +544,27 @@ impl<'a> HtmlRenderer<'a> {
     }
 }
 
+impl<'a> super::render_base::Renderer for HtmlRenderer<'a> {
+    fn writer_mut(&mut self) -> &mut Writer {
+        &mut self.writer
+    }
+
+    fn enter(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) -> Status {
+        HtmlRenderer::enter(self, node, ancestors, previous, next)
+    }
+
+    fn exit(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+        HtmlRenderer::exit(self, node, ancestors)
+    }
+}
+
 // ---------- 辅助 ----------
-
-/// 节点的 Data 字段（Lute 的 Tokens 序列化后的名字）。
-fn data_bytes(node: &Value) -> Vec<u8> {
-    node.get("Data")
-        .and_then(Value::as_str)
-        .map(|text| text.as_bytes().to_vec())
-        .unwrap_or_default()
-}
-
-fn data_string(node: &Value) -> String {
-    node.get("Data")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string()
-}
-
-fn first_child_tokens(node: &Value) -> Vec<u8> {
-    node.get("Children")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .map(data_bytes)
-        .unwrap_or_default()
-}
-
-fn child_tokens(node: &Value, node_type: &str) -> Vec<u8> {
-    child_tokens_opt(node, node_type).unwrap_or_default()
-}
-
-fn child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
-    node.get("Children")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|item| item.get("Type").and_then(Value::as_str) == Some(node_type))
-        })
-        .map(data_bytes)
-}
 
 /// 对应 renderListStyle 里取 data-style 的那段。
 fn list_style(node: &Value, typ: u64) -> Option<String> {
@@ -656,122 +599,3 @@ fn list_style(node: &Value, typ: u64) -> Option<String> {
     }
 }
 
-/// 判断列表项是不是任务列表项：首孩子（或首孩子的首孩子）是 TaskListItemMarker。
-fn is_task_list_item(node: &Value) -> bool {
-    let Some(children) = node.get("Children").and_then(Value::as_array) else {
-        return false;
-    };
-    let Some(first) = children.first() else {
-        return false;
-    };
-    if first.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker") {
-        return true;
-    }
-    first
-        .get("Children")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .map(|item| item.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker"))
-        .unwrap_or(false)
-}
-
-/// 任务列表项是否已勾选。
-fn task_list_item_checked(node: &Value) -> bool {
-    let Some(children) = node.get("Children").and_then(Value::as_array) else {
-        return false;
-    };
-    let Some(first) = children.first() else {
-        return false;
-    };
-    let marker = if first.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker") {
-        first
-    } else {
-        match first
-            .get("Children")
-            .and_then(Value::as_array)
-            .and_then(|items| items.first())
-        {
-            Some(item) => item,
-            None => return false,
-        }
-    };
-    marker
-        .get("TaskListItemChecked")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// 对应 NoHighlight：这些语言不走高亮，改用 div 包裹。
-fn no_highlight(language: &str) -> bool {
-    matches!(
-        language.to_lowercase().as_str(),
-        "mindmap" | "mermaid" | "echarts" | "abc" | "graphviz" | "flowchart" | "markmap"
-            | "plantuml" | "smiles" | "math"
-    )
-}
-
-/// 对应 LinkPath：先套 LinkBase 再套 LinkPrefix。
-fn link_path(link_base: &str, link_prefix: &str, dest: &[u8]) -> Vec<u8> {
-    let mut out = dest.to_vec();
-    if !link_base.is_empty() && is_relative_path(&out) {
-        let mut base = link_base.as_bytes().to_vec();
-        if !base.ends_with(b"/") {
-            base.push(b'/');
-        }
-        let mut next = base.clone();
-        next.extend_from_slice(&out);
-        if next != base {
-            out = next;
-        }
-    }
-    if !link_prefix.is_empty() {
-        let mut next = link_prefix.as_bytes().to_vec();
-        next.extend_from_slice(&out);
-        out = next;
-    }
-    out
-}
-
-/// 解开 base64。Lute 的 []byte 字段（CodeBlockInfo 等）在 JSON 里是 base64。
-fn base64_decode(input: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4 + 3);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for byte in input.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => continue,
-        } as u32;
-        buffer = (buffer << 6) | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    out
-}
-
-/// 对应 isRelativePath：不以 / 开头、也没有协议前缀。
-fn is_relative_path(dest: &[u8]) -> bool {
-    if dest.is_empty() {
-        return true;
-    }
-    if dest[0] == b'/' {
-        return false;
-    }
-    for byte in dest {
-        if *byte == b':' {
-            return false;
-        }
-        if *byte == b'/' {
-            break;
-        }
-    }
-    true
-}

@@ -9,27 +9,38 @@ use serde_json::Value;
 
 use super::html;
 use super::options::RenderOptions;
-use super::vditor::{base64_decode, data_bytes, data_string};
+use super::render_base::{base64_decode, data_bytes, data_string, Renderer, Status, Writer};
 
 const CARET: char = '\u{2038}';
 const ZWSP: char = '\u{200b}';
 const FRONT_END_CARET: &str = "<wbr>";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Status {
-    Stop,
-    SkipChildren,
-    Continue,
-}
-
 pub struct IrRenderer<'a> {
     options: &'a RenderOptions,
-    out: String,
-    last_out: u8,
-    disable_tags: i32,
+    writer: Writer,
     heading_ids: Vec<String>,
     heading_index: usize,
     link_ref_defs: std::collections::HashMap<String, (String, String)>,
+}
+
+impl<'a> Renderer for IrRenderer<'a> {
+    fn writer_mut(&mut self) -> &mut Writer {
+        &mut self.writer
+    }
+
+    fn enter(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) -> Status {
+        IrRenderer::enter(self, node, ancestors, previous, next)
+    }
+
+    fn exit(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+        IrRenderer::exit(self, node, ancestors)
+    }
 }
 
 const HEADING_LEVEL: &[u8] = b" 123456";
@@ -38,9 +49,7 @@ impl<'a> IrRenderer<'a> {
     pub fn new(options: &'a RenderOptions) -> Self {
         Self {
             options,
-            out: String::with_capacity(4096),
-            last_out: b'\n',
-            disable_tags: 0,
+            writer: Writer::new(),
             heading_ids: Vec::new(),
             heading_index: 0,
             link_ref_defs: std::collections::HashMap::new(),
@@ -48,73 +57,36 @@ impl<'a> IrRenderer<'a> {
     }
 
     pub fn render(mut self, tree: &Value) -> String {
-        self.heading_ids = super::vditor::collect_heading_ids(tree);
-        self.link_ref_defs = super::vditor::collect_link_ref_defs(tree);
+        self.heading_ids = super::render_base::collect_heading_ids(tree);
+        self.link_ref_defs = super::render_base::collect_link_ref_defs(tree);
         self.walk(tree, &[], None, None);
-        self.out
+        self.writer.out
     }
 
+    // ---------- 输出原语（转发到共用底座，见 render_base.rs） ----------
+
     fn write(&mut self, content: &[u8]) {
-        if content.is_empty() {
-            return;
-        }
-        self.out.push_str(&String::from_utf8_lossy(content));
-        self.last_out = *content.last().unwrap();
+        self.writer.write(content);
     }
 
     fn write_str(&mut self, content: &str) {
-        if let Some(last) = content.as_bytes().last() {
-            self.out.push_str(content);
-            self.last_out = *last;
-        }
+        self.writer.write_str(content);
     }
 
     fn write_byte(&mut self, byte: u8) {
-        self.out.push(byte as char);
-        self.last_out = byte;
+        self.writer.write_byte(byte);
     }
 
     fn newline(&mut self) {
-        if self.last_out != b'\n' {
-            self.out.push('\n');
-            self.last_out = b'\n';
-        }
+        self.writer.newline();
     }
 
     fn tag(&mut self, name: &str, attrs: &[(&str, String)], self_closing: bool) {
-        if self.disable_tags > 0 {
-            return;
-        }
-        let mut text = String::with_capacity(name.len() + 16);
-        text.push('<');
-        text.push_str(name);
-        for (key, value) in attrs {
-            text.push(' ');
-            text.push_str(key);
-            text.push_str("=\"");
-            text.push_str(value);
-            text.push('"');
-        }
-        if self_closing {
-            text.push_str(" /");
-        }
-        text.push('>');
-        self.write_str(&text);
+        self.writer.tag(name, attrs, self_closing);
     }
 
-    /// 输出一个标识符 span：span.vditor-ir__marker[.类] + 内容 + /span。
     fn marker_span(&mut self, extra_class: &str, content: &str) {
-        if self.disable_tags > 0 {
-            return;
-        }
-        let class = if extra_class.is_empty() {
-            "vditor-ir__marker".to_string()
-        } else {
-            format!("vditor-ir__marker {extra_class}")
-        };
-        self.tag("span", &[("class", class)], false);
-        self.write_str(content);
-        self.tag("/span", &[], false);
+        self.writer.marker_span(extra_class, content);
     }
 
     fn walk(
@@ -124,24 +96,7 @@ impl<'a> IrRenderer<'a> {
         previous: Option<&Value>,
         next: Option<&Value>,
     ) -> Status {
-        let status = self.enter(node, ancestors, previous, next);
-        if status == Status::Stop {
-            return Status::Stop;
-        }
-        if status != Status::SkipChildren {
-            if let Some(children) = node.get("Children").and_then(Value::as_array) {
-                let mut chain: Vec<&Value> = ancestors.to_vec();
-                chain.push(node);
-                for (index, child) in children.iter().enumerate() {
-                    let last = if index > 0 { Some(&children[index - 1]) } else { None };
-                    let follow = children.get(index + 1);
-                    if self.walk(child, &chain, last, follow) == Status::Stop {
-                        return Status::Stop;
-                    }
-                }
-            }
-        }
-        self.exit(node, ancestors)
+        super::render_base::walk(self, node, ancestors, previous, next)
     }
 
     fn enter(
@@ -176,7 +131,7 @@ impl<'a> IrRenderer<'a> {
                 Status::Continue
             }
             "NodeBlockquote" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("<blockquote data-block=\"0\">");
                 }
                 Status::Continue
@@ -361,15 +316,15 @@ impl<'a> IrRenderer<'a> {
             }
             "NodeHTMLBlock" => self.render_html_block(node),
             "NodeLinkRefDefBlock" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("<div data-block=\"0\" data-type=\"link-ref-defs-block\">");
                 }
                 Status::Continue
             }
             "NodeLinkRefDef" => {
                 let label = data_string(node);
-                let dest = super::vditor::first_link_dest(node);
-                if self.disable_tags == 0 {
+                let dest = super::render_base::first_link_dest(node);
+                if self.writer.disable_tags == 0 {
                     self.write_str(&format!("[{label}]:"));
                     if dest != CARET.to_string() {
                         self.write_str(" ");
@@ -451,7 +406,7 @@ impl<'a> IrRenderer<'a> {
             "NodeParagraph" => self.render_paragraph(ancestors, false),
             "NodeHeading" => self.render_heading(node, false),
             "NodeBlockquote" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("</blockquote>");
                 }
                 Status::Continue
@@ -464,7 +419,7 @@ impl<'a> IrRenderer<'a> {
             }
             "NodeCodeBlock" => self.render_code_block(node, false),
             "NodeLinkRefDefBlock" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("</div>");
                 }
                 Status::Continue
@@ -576,12 +531,12 @@ impl<'a> IrRenderer<'a> {
             "NodeBackslash" => "backslash",
             _ => "inline-node",
         };
-        let text = super::vditor::heading_text(node);
-        let class = if text.contains(CARET) || super::vditor::previous_text(previous).ends_with(CARET) {
+        let text = super::render_base::node_text(node);
+        let class = if text.contains(CARET) || super::render_base::previous_text(previous).ends_with(CARET) {
             "vditor-ir__node vditor-ir__node--expand"
         } else {
             match next {
-                Some(follow) if super::vditor::heading_text(follow).starts_with(CARET) => {
+                Some(follow) if super::render_base::node_text(follow).starts_with(CARET) => {
                     "vditor-ir__node vditor-ir__node--expand"
                 }
                 _ => "vditor-ir__node",
@@ -647,7 +602,7 @@ impl<'a> IrRenderer<'a> {
                     attrs.push(("start", start.to_string()));
                 }
             }
-            if let Some(marker) = super::vditor::list_marker(node, typ) {
+            if let Some(marker) = super::render_base::list_marker(node, typ) {
                 attrs.push(("data-marker", marker));
             }
             attrs.push(("data-block", "0".to_string()));
@@ -666,7 +621,7 @@ impl<'a> IrRenderer<'a> {
             .unwrap_or(0);
         if entering {
             let mut attrs: Vec<(&str, String)> = Vec::new();
-            if let Some(marker) = super::vditor::list_marker(node, typ) {
+            if let Some(marker) = super::render_base::list_marker(node, typ) {
                 attrs.push(("data-marker", marker));
             }
             self.tag("li", &attrs, false);
@@ -687,11 +642,11 @@ impl<'a> IrRenderer<'a> {
     }
 
     fn render_html_block(&mut self, node: &Value) -> Status {
-        if self.disable_tags != 0 {
+        if self.writer.disable_tags != 0 {
             return Status::SkipChildren;
         }
         let tokens = data_bytes(node);
-        let trimmed = super::vditor::trim_space(&tokens);
+        let trimmed = super::render_base::trim_space(&tokens);
         self.write_str("<div data-block=\"0\" data-type=\"html-block\" class=\"vditor-ir__node\">");
         self.write_str("<pre class=\"vditor-ir__marker--pre vditor-ir__marker\">");
         self.write_str("<code data-type=\"html-block\">");

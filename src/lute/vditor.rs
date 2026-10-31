@@ -9,28 +9,24 @@ use serde_json::Value;
 
 use super::html;
 use super::options::RenderOptions;
+use super::render_base::{
+    base64_decode, child_tokens, child_tokens_opt, collect_heading_ids, collect_link_ref_defs,
+    data_bytes, data_string, deep_child_tokens_opt, first_child_tokens, first_link_dest,
+    fold_key, heading_id_tokens, is_task_list_item, link_path, list_marker, no_highlight,
+    previous_text, trim_space, Renderer, Status, Writer,
+};
 
 /// 插入符，对应 editor.Caret。
-const CARET: char = '\u{2038}';
+pub(crate) const CARET: char = '\u{2038}';
 /// 零宽空格，对应 editor.Zwsp。
-const ZWSP: char = '\u{200b}';
+pub(crate) const ZWSP: char = '\u{200b}';
 /// 前端插入符，对应 editor.FrontEndCaret。
-const FRONT_END_CARET: &str = "<wbr>";
-
-/// 遍历状态。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Status {
-    Stop,
-    SkipChildren,
-    Continue,
-}
+pub(crate) const FRONT_END_CARET: &str = "<wbr>";
 
 /// Vditor 所见即所得渲染器。
 pub struct VditorRenderer<'a> {
     options: &'a RenderOptions,
-    out: String,
-    last_out: u8,
-    disable_tags: i32,
+    writer: Writer,
     /// 预计算好的标题 id，按文档顺序。
     heading_ids: Vec<String>,
     /// 当前渲染到第几个标题。
@@ -41,16 +37,33 @@ pub struct VditorRenderer<'a> {
     link_ref_defs: std::collections::HashMap<String, (String, String)>,
 }
 
+impl<'a> Renderer for VditorRenderer<'a> {
+    fn writer_mut(&mut self) -> &mut Writer {
+        &mut self.writer
+    }
+
+    fn enter(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) -> Status {
+        VditorRenderer::enter(self, node, ancestors, previous, next)
+    }
+
+    fn exit(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+        VditorRenderer::exit(self, node, ancestors)
+    }
+}
+
 const HEADING_LEVEL: &[u8] = b" 123456";
-const HTML_WS: &[u8] = b" \t\n\r\x0c";
 
 impl<'a> VditorRenderer<'a> {
     pub fn new(options: &'a RenderOptions) -> Self {
         Self {
             options,
-            out: String::with_capacity(4096),
-            last_out: b'\n',
-            disable_tags: 0,
+            writer: Writer::new(),
             heading_ids: Vec::new(),
             heading_index: 0,
             comment_depth: 0,
@@ -62,8 +75,8 @@ impl<'a> VditorRenderer<'a> {
     pub fn render(mut self, tree: &Value) -> String {
         self.heading_ids = collect_heading_ids(tree);
         self.link_ref_defs = collect_link_ref_defs(tree);
-        self.walk(tree, &[], None);
-        self.out
+        self.walk(tree, &[], None, None);
+        self.writer.out
     }
 
     // ---------- 输出原语 ----------
@@ -72,74 +85,49 @@ impl<'a> VditorRenderer<'a> {
         if content.is_empty() {
             return;
         }
-        self.out.push_str(&String::from_utf8_lossy(content));
-        self.last_out = *content.last().unwrap();
+        self.writer.out.push_str(&String::from_utf8_lossy(content));
+        self.writer.last_out = *content.last().unwrap();
     }
 
     fn write_str(&mut self, content: &str) {
         if let Some(last) = content.as_bytes().last() {
-            self.out.push_str(content);
-            self.last_out = *last;
+            self.writer.out.push_str(content);
+            self.writer.last_out = *last;
         }
     }
 
     fn write_byte(&mut self, byte: u8) {
-        self.out.push(byte as char);
-        self.last_out = byte;
+        self.writer.out.push(byte as char);
+        self.writer.last_out = byte;
     }
 
     fn newline(&mut self) {
-        if self.last_out != b'\n' {
-            self.out.push('\n');
-            self.last_out = b'\n';
-        }
+        self.writer.newline();
     }
 
     fn tag(&mut self, name: &str, attrs: &[(&str, String)], self_closing: bool) {
-        if self.disable_tags > 0 {
-            return;
-        }
-        let mut text = String::with_capacity(name.len() + 16);
-        text.push('<');
-        text.push_str(name);
-        for (key, value) in attrs {
-            text.push(' ');
-            text.push_str(key);
-            text.push_str("=\"");
-            text.push_str(value);
-            text.push('"');
-        }
-        if self_closing {
-            text.push_str(" /");
-        }
-        text.push('>');
-        self.write_str(&text);
+        self.writer.tag(name, attrs, self_closing);
     }
 
     // ---------- 遍历 ----------
 
-    fn walk(&mut self, node: &Value, ancestors: &[&Value], previous: Option<&Value>) -> Status {
-        let status = self.enter(node, ancestors, previous);
-        if status == Status::Stop {
-            return Status::Stop;
-        }
-        if status != Status::SkipChildren {
-            if let Some(children) = node.get("Children").and_then(Value::as_array) {
-                let mut chain: Vec<&Value> = ancestors.to_vec();
-                chain.push(node);
-                let mut last: Option<&Value> = None;
-                for child in children {
-                    if self.walk(child, &chain, last) == Status::Stop {
-                        return Status::Stop;
-                    }
-                    last = Some(child);
-                }
-            }
-        }
-        self.exit(node, ancestors)
+    fn walk(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) -> Status {
+        super::render_base::walk(self, node, ancestors, previous, next)
     }
 
-    fn enter(&mut self, node: &Value, ancestors: &[&Value], previous: Option<&Value>) -> Status {
+    fn enter(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        _next: Option<&Value>,
+    ) -> Status {
         let Some(node_type) = node.get("Type").and_then(Value::as_str) else {
             return Status::Continue;
         };
@@ -162,7 +150,7 @@ impl<'a> VditorRenderer<'a> {
                 Status::Continue
             }
             "NodeBlockquote" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("<blockquote data-block=\"0\">");
                 }
                 Status::Continue
@@ -289,7 +277,7 @@ impl<'a> VditorRenderer<'a> {
                 Status::Continue
             }
             "NodeHTMLBlock" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     let tokens = data_bytes(node);
                     // 首尾空白要裁掉（Lute 用 bytes.TrimSpace）
                     let trimmed = &trim_space(&tokens);
@@ -339,7 +327,7 @@ impl<'a> VditorRenderer<'a> {
                 Status::Continue
             }
             "NodeBackslash" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("<span data-type=\"backslash\"><span>\\</span>");
                 }
                 Status::Continue
@@ -351,7 +339,7 @@ impl<'a> VditorRenderer<'a> {
                 Status::Continue
             }
             "NodeLinkRefDefBlock" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("<div data-block=\"0\" data-type=\"link-ref-defs-block\">");
                 }
                 Status::Continue
@@ -360,7 +348,7 @@ impl<'a> VditorRenderer<'a> {
                 // 输出 [label]: dest 换行，然后跳过子节点
                 let label = data_string(node);
                 let dest = first_link_dest(node);
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str(&format!("[{label}]:"));
                     if dest != CARET.to_string() {
                         self.write_str(" ");
@@ -409,7 +397,7 @@ impl<'a> VditorRenderer<'a> {
             "NodeParagraph" => self.render_paragraph(ancestors, false),
             "NodeHeading" => self.render_heading(node, false),
             "NodeBlockquote" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("</blockquote>");
                 }
                 Status::Continue
@@ -426,14 +414,14 @@ impl<'a> VditorRenderer<'a> {
                 self.render_image(node, None, false)
             }
             "NodeBackslash" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("</span>");
                 }
                 Status::Continue
             }
             "NodeCodeBlock" => self.render_code_block(node, ancestors, false),
             "NodeLinkRefDefBlock" => {
-                if self.disable_tags == 0 {
+                if self.writer.disable_tags == 0 {
                     self.write_str("</div>");
                 }
                 Status::Continue
@@ -740,7 +728,7 @@ impl<'a> VditorRenderer<'a> {
                 ));
                 return Status::SkipChildren;
             }
-            if self.disable_tags == 0 {
+            if self.writer.disable_tags == 0 {
                 self.write_str("<img src=\"");
                 let dest = child_tokens(node, "NodeLinkDest");
                 let dest = link_path(&self.options.link_base, &self.options.link_prefix, &dest);
@@ -753,11 +741,11 @@ impl<'a> VditorRenderer<'a> {
                 self.write(&escaped);
                 self.write_str("\" alt=\"");
             }
-            self.disable_tags += 1;
+            self.writer.disable_tags += 1;
             return Status::Continue;
         }
-        self.disable_tags -= 1;
-        if self.disable_tags == 0 {
+        self.writer.disable_tags -= 1;
+        if self.writer.disable_tags == 0 {
             self.write_byte(b'"');
             if let Some(title) = child_tokens_opt(node, "NodeLinkTitle") {
                 if !title.is_empty() {
@@ -855,341 +843,5 @@ impl<'a> VditorRenderer<'a> {
     }
 }
 
-// ---------- 辅助 ----------
 
-pub(crate) fn data_bytes(node: &Value) -> Vec<u8> {
-    node.get("Data")
-        .and_then(Value::as_str)
-        .map(|text| text.as_bytes().to_vec())
-        .unwrap_or_default()
-}
 
-pub(crate) fn data_string(node: &Value) -> String {
-    node.get("Data")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string()
-}
-
-fn first_child_tokens(node: &Value) -> Vec<u8> {
-    node.get("Children")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .map(data_bytes)
-        .unwrap_or_default()
-}
-
-fn child_tokens(node: &Value, node_type: &str) -> Vec<u8> {
-    child_tokens_opt(node, node_type).unwrap_or_default()
-}
-
-/// 对应 Lute 的 ChildByType：**只找直接子节点**。
-///
-/// 别和 ChildrenByType 搞混——那个是递归的（用 Walk 实现）。
-/// 图片里的 dest 必须用这个，否则 ![foo ![bar](/url)](/url2) 会取到内层的 /url。
-fn child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
-    let children = node.get("Children").and_then(Value::as_array)?;
-    for child in children {
-        if child.get("Type").and_then(Value::as_str) == Some(node_type) {
-            return Some(data_bytes(child));
-        }
-    }
-    None
-}
-
-/// 对应 Lute 的 ChildrenByType：递归找第一个，用于链接引用的 LinkText。
-pub(crate) fn deep_child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
-    if node.get("Type").and_then(Value::as_str) == Some(node_type) {
-        return Some(data_bytes(node));
-    }
-    let children = node.get("Children").and_then(Value::as_array)?;
-    for child in children {
-        if let Some(tokens) = deep_child_tokens_opt(child, node_type) {
-            return Some(tokens);
-        }
-    }
-    None
-}
-
-/// 列表标记，对应 renderList / renderListItem 里那几个 switch。
-pub(crate) fn list_marker(node: &Value, typ: u64) -> Option<String> {
-    let list_data = node.get("ListData")?;
-    let bullet_char = list_data
-        .get("BulletChar")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    // ListData.Marker 是 []byte，JSON 里按 base64 存
-    let marker = || {
-        list_data
-            .get("Marker")
-            .and_then(Value::as_str)
-            .map(|text| String::from_utf8_lossy(&base64_decode(text)).into_owned())
-    };
-    let ordered = || {
-        let num = list_data.get("Num").and_then(Value::as_i64).unwrap_or(0);
-        let delimiter = list_data
-            .get("Delimiter")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        Some(format!("{num}{}", delimiter as u8 as char))
-    };
-    match typ {
-        0 => marker(),
-        1 => ordered(),
-        3 => {
-            if bullet_char == 0 {
-                ordered()
-            } else {
-                marker()
-            }
-        }
-        _ => None,
-    }
-}
-
-fn is_task_list_item(node: &Value) -> bool {
-    let Some(children) = node.get("Children").and_then(Value::as_array) else {
-        return false;
-    };
-    let Some(first) = children.first() else {
-        return false;
-    };
-    first
-        .get("Children")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .map(|item| item.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker"))
-        .unwrap_or(false)
-}
-
-/// 裁掉首尾空白，对应 Go 的 bytes.TrimSpace。
-pub(crate) fn trim_space(tokens: &[u8]) -> Vec<u8> {
-    String::from_utf8_lossy(tokens).trim().as_bytes().to_vec()
-}
-
-/// 取前一个兄弟节点的文本，对应 node.PreviousNodeText()。
-pub(crate) fn previous_text(previous: Option<&Value>) -> String {
-    match previous {
-        Some(node) => heading_text(node),
-        None => String::new(),
-    }
-}
-
-/// 收集链接引用定义：label → (dest, title)。
-pub(crate) fn collect_link_ref_defs(tree: &Value) -> std::collections::HashMap<String, (String, String)> {
-    let mut out = std::collections::HashMap::new();
-    fn walk(node: &Value, out: &mut std::collections::HashMap<String, (String, String)>) {
-        if node.get("Type").and_then(Value::as_str) == Some("NodeLinkRefDef") {
-            let label = data_string(node);
-            let dest = first_link_dest(node);
-            // 注意层级：NodeLinkRefDef -> NodeLink -> NodeLinkTitle，
-            // Lute 用的是 link.ChildByType(NodeLinkTitle)，所以要先拿到 NodeLink
-            let title = find_child_by_type(node, "NodeLink")
-                .and_then(|link| child_tokens_opt(link, "NodeLinkTitle"))
-                .map(|tokens| String::from_utf8_lossy(&tokens).into_owned())
-                .unwrap_or_default();
-            out.insert(fold_key(&label), (dest, title));
-        }
-        if let Some(children) = node.get("Children").and_then(Value::as_array) {
-            for child in children {
-                walk(child, out);
-            }
-        }
-    }
-    walk(tree, &mut out);
-    out
-}
-
-/// 找一个直接子节点，对应 ChildByType 返回节点本身（而不是它的 tokens）。
-pub(crate) fn find_child_by_type<'a>(node: &'a Value, node_type: &str) -> Option<&'a Value> {
-    let children = node.get("Children").and_then(Value::as_array)?;
-    children
-        .iter()
-        .find(|child| child.get("Type").and_then(Value::as_str) == Some(node_type))
-}
-
-/// 对应 Lute 的 linkRefFoldKey：取 SimpleFold 折叠环里最小的字符当键。
-///
-/// 这样 [FOOBAR] 定义和 [foobar] 引用能对上，而 ẞ 和 SS 仍然对不上
-/// （这是 Lute 在 JS 版里的取舍，见 parse/linkrefdef_case_foldjs.go 的注释）。
-fn fold_key(label: &str) -> String {
-    // 暂时只做 ASCII 大写化。Lute 对非 ASCII 还会取 SimpleFold 环的最小字符，
-    // 那需要一张从 Go 导出的表；先看 ASCII 化够不够用。
-    label
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_lowercase() {
-                ch.to_ascii_uppercase()
-            } else {
-                ch
-            }
-        })
-        .collect()
-}
-
-/// 取 NodeLinkRefDef 里第一个 NodeLink 的 NodeLinkDest 文本。
-pub(crate) fn first_link_dest(node: &Value) -> String {
-    let Some(children) = node.get("Children").and_then(Value::as_array) else {
-        return String::new();
-    };
-    for child in children {
-        if child.get("Type").and_then(Value::as_str) != Some("NodeLink") {
-            continue;
-        }
-        if let Some(tokens) = child_tokens_opt(child, "NodeLinkDest") {
-            return String::from_utf8_lossy(&tokens).into_owned();
-        }
-    }
-    String::new()
-}
-
-fn heading_id_tokens(node: &Value) -> String {
-    child_tokens_opt(node, "NodeHeadingID")
-        .map(|tokens| String::from_utf8_lossy(&tokens).into_owned())
-        .unwrap_or_default()
-}
-
-/// 按文档顺序算出所有标题的规范化 id，对应 Lute 的 headingID0。
-pub(crate) fn collect_heading_ids(tree: &Value) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut stack: Vec<&Value> = vec![tree];
-    while let Some(node) = stack.pop() {
-        if node.get("Type").and_then(Value::as_str) == Some("NodeHeading") {
-            let mut id = normalize_heading_id(node);
-            while seen.contains_key(&id) {
-                id.push('-');
-            }
-            seen.insert(id.clone(), 1);
-            ids.push(id);
-        }
-        if let Some(children) = node.get("Children").and_then(Value::as_array) {
-            for child in children.iter().rev() {
-                stack.push(child);
-            }
-        }
-    }
-    ids
-}
-
-/// 对应 normalizeHeadingID。
-fn normalize_heading_id(heading: &Value) -> String {
-    let custom = heading_id_tokens(heading);
-    let id = if custom.is_empty() {
-        heading_text(heading)
-    } else {
-        custom
-    };
-    let trimmed = id.trim_start_matches('#');
-    let mut out = String::with_capacity(trimmed.len());
-    for ch in trimmed.chars() {
-        if ch == CARET {
-            continue;
-        }
-        if ch.is_alphanumeric() {
-            out.push(ch);
-        } else {
-            out.push('-');
-        }
-    }
-    out
-}
-
-/// 对应 ast.Node.Text()：递归收集文本节点的内容。
-pub(crate) fn heading_text(node: &Value) -> String {
-    let mut out = String::new();
-    fn walk(node: &Value, out: &mut String) {
-        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
-        match node_type {
-            "NodeText" | "NodeLinkText" | "NodeCodeSpanContent" | "NodeEmojiUnicode" => {
-                out.push_str(node.get("Data").and_then(Value::as_str).unwrap_or(""));
-            }
-            "NodeEmoji" => {}
-            _ => {}
-        }
-        if let Some(children) = node.get("Children").and_then(Value::as_array) {
-            for child in children {
-                walk(child, out);
-            }
-        }
-    }
-    walk(node, &mut out);
-    out
-}
-
-/// 对应 NoHighlight。
-fn no_highlight(language: &str) -> bool {
-    matches!(
-        language.to_lowercase().as_str(),
-        "mindmap" | "mermaid" | "echarts" | "abc" | "graphviz" | "flowchart" | "markmap"
-            | "plantuml" | "smiles" | "math"
-    )
-}
-
-pub(crate) fn base64_decode(input: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4 + 3);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for byte in input.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => continue,
-        } as u32;
-        buffer = (buffer << 6) | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    out
-}
-
-fn link_path(link_base: &str, link_prefix: &str, dest: &[u8]) -> Vec<u8> {
-    let mut out = dest.to_vec();
-    if !link_base.is_empty() && is_relative_path(&out) {
-        let mut base = link_base.as_bytes().to_vec();
-        if !base.ends_with(b"/") {
-            base.push(b'/');
-        }
-        let mut next = base.clone();
-        next.extend_from_slice(&out);
-        if next != base {
-            out = next;
-        }
-    }
-    if !link_prefix.is_empty() {
-        let mut next = link_prefix.as_bytes().to_vec();
-        next.extend_from_slice(&out);
-        out = next;
-    }
-    out
-}
-
-fn is_relative_path(dest: &[u8]) -> bool {
-    if dest.is_empty() {
-        return true;
-    }
-    if dest[0] == b'/' {
-        return false;
-    }
-    for byte in dest {
-        if *byte == b':' {
-            return false;
-        }
-        if *byte == b'/' {
-            break;
-        }
-    }
-    true
-}
-
-#[allow(dead_code)]
-fn unused_ws() -> &'static [u8] {
-    HTML_WS
-}
