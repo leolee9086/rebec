@@ -385,6 +385,125 @@ impl<'a> VditorRenderer<'a> {
                 self.write_str("</code></pre></div>");
                 Status::Continue
             }
+            // 行内数学：源码一段 + 预览一段，整块再包 vditor-wysiwyg__block
+            "NodeInlineMath" => {
+                let before = match previous {
+                    Some(node) => super::render_base::node_text(node),
+                    None => String::new(),
+                }
+                .replace(CARET, "");
+                if before.is_empty() {
+                    self.write_str(&ZWSP.to_string());
+                }
+                Status::Continue
+            }
+            "NodeInlineMathOpenMarker" | "NodeInlineMathCloseMarker" => Status::Continue,
+            "NodeInlineMathContent" => {
+                let tokens: Vec<u8> = String::from_utf8_lossy(&data_bytes(node))
+                    .chars()
+                    .filter(|ch| *ch != ZWSP)
+                    .collect::<String>()
+                    .into_bytes();
+                let cachet = CARET.to_string().into_bytes();
+                let has_caret = tokens
+                    .windows(cachet.len())
+                    .any(|window| window == cachet.as_slice());
+                let mut code_attrs: Vec<(&str, String)> = vec![("data-type", "math-inline".to_string())];
+                if !has_caret {
+                    code_attrs.push(("style", "display: none".to_string()));
+                }
+                self.write_str("<span class=\"vditor-wysiwyg__block\" data-type=\"math-inline\">");
+                self.tag("code", &code_attrs, false);
+                let escaped = html::escape_html(&tokens);
+                self.write_str(&ZWSP.to_string());
+                self.write(&escaped);
+                self.write_str("</code>");
+                self.tag(
+                    "span",
+                    &[
+                        ("class", "vditor-wysiwyg__preview".to_string()),
+                        ("data-render", "2".to_string()),
+                    ],
+                    false,
+                );
+                self.tag("span", &[("class", "language-math".to_string())], false);
+                let mut preview = String::from_utf8_lossy(&tokens).replace(CARET, "");
+                if ancestors
+                    .last()
+                    .and_then(|parent| parent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableCell")
+                {
+                    preview = preview.replace("\\|", "|");
+                }
+                let escaped_preview = html::escape_html(preview.as_bytes());
+                self.write(&escaped_preview);
+                self.tag("/span", &[], false);
+                self.tag("/span", &[], false);
+                self.write_str("</span>");
+                self.write_str(&ZWSP.to_string());
+                Status::Continue
+            }
+            // 数学块
+            "NodeMathBlock" => {
+                self.write_str(
+                    "<div class=\"vditor-wysiwyg__block\" data-type=\"math-block\" data-block=\"0\">",
+                );
+                Status::Continue
+            }
+            "NodeMathBlockOpenMarker" | "NodeMathBlockCloseMarker" => Status::Continue,
+            "NodeMathBlockContent" => {
+                let tokens = super::render_base::trim_space(&data_bytes(node));
+                let caret_bytes = CARET.to_string().into_bytes();
+                let has_caret = tokens
+                    .windows(caret_bytes.len())
+                    .any(|window| window == caret_bytes.as_slice());
+                let mut pre_attrs: Vec<(&str, String)> = Vec::new();
+                if !has_caret && self.options.vditor_math_block_preview {
+                    pre_attrs.push(("style", "display: none".to_string()));
+                }
+                let is_empty = tokens.is_empty() || tokens == caret_bytes;
+                self.tag("pre", &pre_attrs, false);
+                self.tag("code", &[("data-type", "math-block".to_string())], false);
+                if is_empty {
+                    self.write_str(FRONT_END_CARET);
+                    self.write_byte(b'\n');
+                } else {
+                    let escaped = html::escape_html(&tokens);
+                    self.write(&escaped);
+                }
+                self.write_str("</code></pre>");
+                if self.options.vditor_math_block_preview {
+                    self.tag(
+                        "pre",
+                        &[
+                            ("class", "vditor-wysiwyg__preview".to_string()),
+                            ("data-render", "2".to_string()),
+                        ],
+                        false,
+                    );
+                    self.tag(
+                        "div",
+                        &[
+                            ("data-type", "math-block".to_string()),
+                            ("class", "language-math".to_string()),
+                        ],
+                        false,
+                    );
+                    let preview = String::from_utf8_lossy(&data_bytes(node)).replace(CARET, "");
+                    let escaped_preview = html::escape_html(preview.as_bytes());
+                    self.write(&escaped_preview);
+                    self.write_str("</div></pre>");
+                }
+                Status::Continue
+            }
+            // emoji：别名和容器节点本身不写，图片型和 Unicode 型各写自己的 tokens
+            "NodeEmoji" | "NodeEmojiAlias" => Status::Continue,
+            "NodeEmojiImg" | "NodeEmojiUnicode" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
             _ => Status::Continue,
         }
     }

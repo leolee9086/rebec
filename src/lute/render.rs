@@ -10,8 +10,7 @@ use serde_json::Value;
 use super::options::RenderOptions;
 use super::render_base::{
     base64_decode, child_tokens, child_tokens_opt, data_bytes, data_string, first_child_tokens,
-    is_task_list_item, link_path, no_highlight, task_list_item_checked,
-    Status, Writer,
+    link_path, no_highlight, task_list_item_checked, Status, Writer,
 };
 
 /// HTML 渲染器。
@@ -213,6 +212,62 @@ impl<'a> HtmlRenderer<'a> {
             | "NodeCodeBlockFenceCloseMarker" => Status::Continue,
             "NodeCodeBlockCode" => self.render_code_block_code(node, ancestors, true),
             "NodeTaskListItemMarker" => self.render_task_list_item_marker(node),
+            // 行内数学：开始标记写成 span.language-math，内容转义，结束标记收口
+            "NodeInlineMath" => Status::Continue,
+            "NodeInlineMathOpenMarker" => {
+                self.tag(
+                    "span",
+                    &[("class", "language-math".to_string())],
+                    false,
+                );
+                Status::Continue
+            }
+            "NodeInlineMathContent" => {
+                let mut tokens = data_bytes(node);
+                // 表格单元格里的 | 要还原，见 vditor#1550
+                if ancestors
+                    .last()
+                    .and_then(|parent| parent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableCell")
+                {
+                    tokens = String::from_utf8_lossy(&tokens)
+                        .replace("\\|", "|")
+                        .into_bytes();
+                }
+                let escaped = super::html::escape_html(&tokens);
+                self.write(&escaped);
+                Status::Continue
+            }
+            "NodeInlineMathCloseMarker" => {
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
+            // 数学块：div.language-math，收口由 CloseMarker 负责
+            "NodeMathBlock" => {
+                self.newline();
+                self.tag("div", &[("class", "language-math".to_string())], false);
+                Status::Continue
+            }
+            "NodeMathBlockOpenMarker" => Status::Continue,
+            "NodeMathBlockContent" => {
+                let tokens = data_bytes(node);
+                let escaped = super::html::escape_html(&tokens);
+                self.write(&escaped);
+                Status::Continue
+            }
+            "NodeMathBlockCloseMarker" => {
+                self.tag("/div", &[], false);
+                Status::Continue
+            }
+            // emoji：别名节点和容器节点本身什么都不写，
+            // 图片型和 Unicode 型各写自己的 tokens（Lute 也是这么分的）
+            "NodeEmoji" | "NodeEmojiAlias" => Status::Continue,
+            "NodeEmojiImg" | "NodeEmojiUnicode" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
             _ => Status::Continue,
         }
     }
@@ -233,6 +288,11 @@ impl<'a> HtmlRenderer<'a> {
             "NodeCodeBlockCode" => self.render_code_block_code(node, ancestors, false),
             // Lute 的 renderYamlFrontMatter 不分 entering/exiting，两处都 Newline
             "NodeYamlFrontMatter" => {
+                self.newline();
+                Status::Continue
+            }
+            // 数学块同理，出去时也补一个换行
+            "NodeMathBlock" => {
                 self.newline();
                 Status::Continue
             }
@@ -370,15 +430,36 @@ impl<'a> HtmlRenderer<'a> {
     }
 
     /// 任务列表项要加 class，对应 renderListItem 里那段判断。
+    ///
+    /// 注意 HTML 渲染器这里比 IR 和 wysiwyg 宽：两种结构都认，
+    /// 既接受 li.task，也接受 li.p.task。而且完成态还要加 vditor-task--done 后缀。
     fn task_list_class(&self, node: &Value) -> Option<String> {
-        if !self.options.gfm_task_list_item_class.is_empty() && is_task_list_item(node) {
-            let mut class = self.options.gfm_task_list_item_class.clone();
-            if task_list_item_checked(node) {
-                class.push_str(" vditor-task--done");
-            }
-            return Some(class);
+        if self.options.gfm_task_list_item_class.is_empty() {
+            return None;
         }
-        None
+        let Some(first) = node
+            .get("Children")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+        else {
+            return None;
+        };
+        let first_is_marker =
+            first.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker");
+        let deep_is_marker = first
+            .get("Children")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .map(|item| item.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker"))
+            .unwrap_or(false);
+        if !first_is_marker && !deep_is_marker {
+            return None;
+        }
+        let mut class = self.options.gfm_task_list_item_class.clone();
+        if task_list_item_checked(node) {
+            class.push_str(" vditor-task--done");
+        }
+        Some(class)
     }
 
     /// 对应 renderTaskListItemMarker：输出一个禁用的 checkbox。

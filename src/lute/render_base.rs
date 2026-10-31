@@ -272,19 +272,17 @@ pub fn list_marker(node: &Value, typ: u64) -> Option<String> {
     }
 }
 
+/// 判断列表项是不是任务列表项。
+///
+/// Lute 两个渲染器（wysiwyg 和 IR）用的都是严格的三层结构 li.p.task，
+/// 也就是列表项的第一个孩子必须是段落，段落的第一个孩子必须是任务标记。
+/// 早先这里还额外放过「第一个孩子直接就是标记」的情况，那是错的：
+/// 引用块开头的任务项会被误判成任务项，多挂一个 class。
 pub fn is_task_list_item(node: &Value) -> bool {
-    let Some(first) = node
-        .get("Children")
+    node.get("Children")
         .and_then(Value::as_array)
         .and_then(|items| items.first())
-    else {
-        return false;
-    };
-    if first.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker") {
-        return true;
-    }
-    first
-        .get("Children")
+        .and_then(|first| first.get("Children"))
         .and_then(Value::as_array)
         .and_then(|items| items.first())
         .map(|item| item.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker"))

@@ -11,7 +11,7 @@ use super::html;
 use super::options::RenderOptions;
 use super::render_base::{
     base64_decode, child_tokens, child_tokens_opt, data_bytes, data_string, find_child_by_type,
-    no_highlight, node_text, trim_space, Renderer, Status, Writer,
+    node_text, trim_space, Renderer, Status, Writer,
 };
 
 const CARET: char = '\u{2038}';
@@ -26,6 +26,17 @@ pub struct IrRenderer<'a> {
     link_ref_defs: std::collections::HashMap<String, (String, String)>,
     /// 图片渲染时把插入符从后一段文本挪到前面，标记一下让 render_text 删掉原来那个。
     skip_next_caret: bool,
+}
+
+/// emoji 节点的第一个孩子的 tokens，也就是别名原文（冒号包起来的短代码）。
+fn alias_of(node: &Value) -> String {
+    node.get("Children")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(|first| first.get("Data"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
 }
 
 /// 父节点是链接或图片，而且是引用形式（LinkType 3）。
@@ -621,6 +632,152 @@ impl<'a> IrRenderer<'a> {
                 self.tag("/span", &[], false);
                 Status::Continue
             }
+            // 行内数学：$ 标记、源码段、预览段
+            "NodeInlineMath" => {
+                self.render_span_node(node, previous, next);
+                Status::Continue
+            }
+            "NodeInlineMathOpenMarker" => {
+                self.marker_span("", "$");
+                self.tag(
+                    "code",
+                    &[
+                        ("data-newline", "1".to_string()),
+                        (
+                            "class",
+                            "vditor-ir__marker vditor-ir__marker--pre".to_string(),
+                        ),
+                        ("data-type", "math-inline".to_string()),
+                    ],
+                    false,
+                );
+                Status::Continue
+            }
+            "NodeInlineMathContent" => {
+                let tokens = data_bytes(node);
+                let escaped = html::escape_html(&tokens);
+                self.write(&escaped);
+                self.tag("/code", &[], false);
+                self.tag(
+                    "span",
+                    &[
+                        ("class", "vditor-ir__preview".to_string()),
+                        ("data-render", "2".to_string()),
+                    ],
+                    false,
+                );
+                self.tag("span", &[("class", "language-math".to_string())], false);
+                let mut preview = String::from_utf8_lossy(&tokens).replace(CARET, "");
+                if ancestors
+                    .last()
+                    .and_then(|parent| parent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableCell")
+                {
+                    preview = preview.replace("\\|", "|");
+                }
+                let escaped_preview = html::escape_html(preview.as_bytes());
+                self.write(&escaped_preview);
+                self.tag("/span", &[], false);
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
+            "NodeInlineMathCloseMarker" => {
+                self.marker_span("", "$");
+                Status::Continue
+            }
+            // 数学块：块容器走 render_div_node，标记符各包一层 span
+            "NodeMathBlock" => {
+                self.render_div_node(node);
+                Status::Continue
+            }
+            "NodeMathBlockOpenMarker" => {
+                self.tag(
+                    "span",
+                    &[("data-type", "math-block-open-marker".to_string())],
+                    false,
+                );
+                self.write_str("$$");
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
+            "NodeMathBlockContent" => {
+                let tokens = trim_space(&data_bytes(node));
+                let caret_bytes = CARET.to_string().into_bytes();
+                let is_empty = tokens.is_empty() || tokens == caret_bytes;
+                let mut class = "vditor-ir__marker--pre".to_string();
+                if self.options.vditor_math_block_preview {
+                    class.push_str(" vditor-ir__marker");
+                }
+                self.tag("pre", &[("class", class)], false);
+                self.tag(
+                    "code",
+                    &[
+                        ("data-type", "math-block".to_string()),
+                        ("class", "language-math".to_string()),
+                    ],
+                    false,
+                );
+                if is_empty {
+                    self.write_str(FRONT_END_CARET);
+                    self.write_byte(b'\n');
+                } else {
+                    let escaped = html::escape_html(&tokens);
+                    self.write(&escaped);
+                }
+                self.write_str("</code></pre>");
+                if self.options.vditor_math_block_preview {
+                    self.tag(
+                        "pre",
+                        &[
+                            ("class", "vditor-ir__preview".to_string()),
+                            ("data-render", "2".to_string()),
+                        ],
+                        false,
+                    );
+                    self.tag(
+                        "div",
+                        &[
+                            ("data-type", "math-block".to_string()),
+                            ("class", "language-math".to_string()),
+                        ],
+                        false,
+                    );
+                    let preview = String::from_utf8_lossy(&tokens).replace(CARET, "");
+                    let escaped_preview = html::escape_html(preview.as_bytes());
+                    self.write(&escaped_preview);
+                    self.write_str("</div></pre>");
+                }
+                Status::Continue
+            }
+            "NodeMathBlockCloseMarker" => {
+                self.tag(
+                    "span",
+                    &[("data-type", "math-block-close-marker".to_string())],
+                    false,
+                );
+                self.write_str("$$");
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
+            // emoji 容器：前面没有文本时先补一个零宽空格，然后包一层 span
+            "NodeEmoji" => {
+                let before = previous_ir_text(previous).replace(CARET, "");
+                if before.is_empty() {
+                    self.write_str(&ZWSP.to_string());
+                }
+                self.render_span_node(node, previous, next);
+                Status::Continue
+            }
+            "NodeEmojiAlias" => Status::Continue,
+            "NodeEmojiImg" | "NodeEmojiUnicode" => {
+                self.tag("span", &[("data-render", "2".to_string())], false);
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                self.tag("/span", &[], false);
+                self.marker_span("", &alias_of(node));
+                Status::Continue
+            }
             _ => Status::Continue,
         }
     }
@@ -640,8 +797,13 @@ impl<'a> IrRenderer<'a> {
             }
             "NodeList" => self.render_list(node, false),
             "NodeListItem" => self.render_list_item(node, false),
-            "NodeEmphasis" | "NodeStrong" | "NodeLink" | "NodeCodeSpan" | "NodeBackslash" => {
+            "NodeEmphasis" | "NodeStrong" | "NodeLink" | "NodeCodeSpan" | "NodeBackslash"
+            | "NodeEmoji" | "NodeInlineMath" => {
                 self.tag("/span", &[], false);
+                Status::Continue
+            }
+            "NodeMathBlock" => {
+                self.write_str("</div>");
                 Status::Continue
             }
             "NodeImage" => self.render_image(node, None, None, false),
@@ -917,6 +1079,11 @@ impl<'a> IrRenderer<'a> {
             if let Some(marker) = super::render_base::list_marker(node, typ) {
                 attrs.push(("data-marker", marker));
             }
+            // 任务列表项要带类，判据是 li.p.task 这个三层结构
+            if typ == 3 && super::render_base::is_task_list_item(node) {
+                attrs.push(("class", self.options.gfm_task_list_item_class.clone()));
+            }
+            // 注意：IR 版这里不补零宽空格，那是 wysiwyg 版才有的
             self.tag("li", &attrs, false);
         } else {
             self.tag("/li", &[], false);
@@ -925,12 +1092,19 @@ impl<'a> IrRenderer<'a> {
     }
 
     fn render_task_list_item_marker(&mut self, node: &Value) -> Status {
+        let mut attrs: Vec<(&str, String)> = Vec::new();
         let checked = node
             .get("TaskListItemChecked")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let text = format!("[{}]", if checked { "x" } else { " " });
-        self.marker_span("vditor-ir__marker--bracket", &text);
+        if checked {
+            attrs.push(("checked", String::new()));
+        }
+        attrs.push(("type", "checkbox".to_string()));
+        if self.options.data_task {
+            attrs.push(("data-task", data_string(node)));
+        }
+        self.tag("input", &attrs, true);
         Status::Continue
     }
 
@@ -960,7 +1134,7 @@ impl<'a> IrRenderer<'a> {
     fn render_image(
         &mut self,
         node: &Value,
-        previous: Option<&Value>,
+        _previous: Option<&Value>,
         next: Option<&Value>,
         entering: bool,
     ) -> Status {
