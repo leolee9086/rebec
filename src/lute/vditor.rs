@@ -857,14 +857,14 @@ impl<'a> VditorRenderer<'a> {
 
 // ---------- 辅助 ----------
 
-fn data_bytes(node: &Value) -> Vec<u8> {
+pub(crate) fn data_bytes(node: &Value) -> Vec<u8> {
     node.get("Data")
         .and_then(Value::as_str)
         .map(|text| text.as_bytes().to_vec())
         .unwrap_or_default()
 }
 
-fn data_string(node: &Value) -> String {
+pub(crate) fn data_string(node: &Value) -> String {
     node.get("Data")
         .and_then(Value::as_str)
         .unwrap_or("")
@@ -898,7 +898,7 @@ fn child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
 }
 
 /// 对应 Lute 的 ChildrenByType：递归找第一个，用于链接引用的 LinkText。
-fn deep_child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
+pub(crate) fn deep_child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
     if node.get("Type").and_then(Value::as_str) == Some(node_type) {
         return Some(data_bytes(node));
     }
@@ -912,7 +912,7 @@ fn deep_child_tokens_opt(node: &Value, node_type: &str) -> Option<Vec<u8>> {
 }
 
 /// 列表标记，对应 renderList / renderListItem 里那几个 switch。
-fn list_marker(node: &Value, typ: u64) -> Option<String> {
+pub(crate) fn list_marker(node: &Value, typ: u64) -> Option<String> {
     let list_data = node.get("ListData")?;
     let bullet_char = list_data
         .get("BulletChar")
@@ -963,12 +963,12 @@ fn is_task_list_item(node: &Value) -> bool {
 }
 
 /// 裁掉首尾空白，对应 Go 的 bytes.TrimSpace。
-fn trim_space(tokens: &[u8]) -> Vec<u8> {
+pub(crate) fn trim_space(tokens: &[u8]) -> Vec<u8> {
     String::from_utf8_lossy(tokens).trim().as_bytes().to_vec()
 }
 
 /// 取前一个兄弟节点的文本，对应 node.PreviousNodeText()。
-fn previous_text(previous: Option<&Value>) -> String {
+pub(crate) fn previous_text(previous: Option<&Value>) -> String {
     match previous {
         Some(node) => heading_text(node),
         None => String::new(),
@@ -976,7 +976,7 @@ fn previous_text(previous: Option<&Value>) -> String {
 }
 
 /// 收集链接引用定义：label → (dest, title)。
-fn collect_link_ref_defs(tree: &Value) -> std::collections::HashMap<String, (String, String)> {
+pub(crate) fn collect_link_ref_defs(tree: &Value) -> std::collections::HashMap<String, (String, String)> {
     let mut out = std::collections::HashMap::new();
     fn walk(node: &Value, out: &mut std::collections::HashMap<String, (String, String)>) {
         if node.get("Type").and_then(Value::as_str) == Some("NodeLinkRefDef") {
@@ -1001,7 +1001,7 @@ fn collect_link_ref_defs(tree: &Value) -> std::collections::HashMap<String, (Str
 }
 
 /// 找一个直接子节点，对应 ChildByType 返回节点本身（而不是它的 tokens）。
-fn find_child_by_type<'a>(node: &'a Value, node_type: &str) -> Option<&'a Value> {
+pub(crate) fn find_child_by_type<'a>(node: &'a Value, node_type: &str) -> Option<&'a Value> {
     let children = node.get("Children").and_then(Value::as_array)?;
     children
         .iter()
@@ -1028,7 +1028,7 @@ fn fold_key(label: &str) -> String {
 }
 
 /// 取 NodeLinkRefDef 里第一个 NodeLink 的 NodeLinkDest 文本。
-fn first_link_dest(node: &Value) -> String {
+pub(crate) fn first_link_dest(node: &Value) -> String {
     let Some(children) = node.get("Children").and_then(Value::as_array) else {
         return String::new();
     };
@@ -1050,7 +1050,7 @@ fn heading_id_tokens(node: &Value) -> String {
 }
 
 /// 按文档顺序算出所有标题的规范化 id，对应 Lute 的 headingID0。
-fn collect_heading_ids(tree: &Value) -> Vec<String> {
+pub(crate) fn collect_heading_ids(tree: &Value) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut stack: Vec<&Value> = vec![tree];
@@ -1096,7 +1096,7 @@ fn normalize_heading_id(heading: &Value) -> String {
 }
 
 /// 对应 ast.Node.Text()：递归收集文本节点的内容。
-fn heading_text(node: &Value) -> String {
+pub(crate) fn heading_text(node: &Value) -> String {
     let mut out = String::new();
     fn walk(node: &Value, out: &mut String) {
         let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
@@ -1126,7 +1126,7 @@ fn no_highlight(language: &str) -> bool {
     )
 }
 
-fn base64_decode(input: &str) -> Vec<u8> {
+pub(crate) fn base64_decode(input: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4 + 3);
     let mut buffer = 0u32;
     let mut bits = 0u32;

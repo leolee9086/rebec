@@ -12,6 +12,7 @@ pub mod options;
 pub mod render;
 pub mod space;
 pub mod vditor;
+pub mod vditor_ir;
 
 use std::collections::HashMap;
 
@@ -216,6 +217,16 @@ impl Lute {
         // 而 Vditor 的 setLute 从来不设它——设了就和真实使用不一致。
         let tree = md::parse_with(&source, &self.parse_options);
         vditor::VditorRenderer::new(&self.render_options).render(&tree)
+    }
+
+    /// 对应 `Md2VditorIRDOM`：markdown → Vditor 即时渲染 DOM。
+    pub fn md2vditor_ir_dom(&self, markdown: &str) -> String {
+        let mut source = markdown.to_string();
+        if !source.ends_with('\n') {
+            source.push('\n');
+        }
+        let tree = md::parse_with(&source, &self.parse_options);
+        vditor_ir::IrRenderer::new(&self.render_options).render(&tree)
     }
 
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。
