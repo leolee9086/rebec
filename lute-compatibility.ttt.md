@@ -88,7 +88,25 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
    需要真分词的语言：go、java、js、html、ruby、mysql。还要实现 Go 的 `format.Source`
    （Lute 对 go 代码块会自动 gofmt）。
 3. **代码块里的插入符 `‸`**：vditor/IR 共 ~7 条。
-4. **`not_found_render_func`**：Lute 对没有渲摓函数的节点会输出这个字面量，待确认后补上。
+4. **`not_found_render_func`**：之前以为是缺渲摓函数的通用回退，**实测不是**。
+   那两个字实际是 `not found render function for node [type=…, Tokens=…]`，
+   Lute 确实会在找不到渲摓函数时写出它，但剩下的 840/875 两条差异真正缺的是
+   **表格单元格里的 KramdownSpanIAL**（`{: style="width: 525px;"}` → `th style=…`）。
+   HTML 渲摓器的 `renderTableCell` 只从 `KramdownIAL` 里取 `style` 一项，再合入对齐样式。
+
+### 关于块级 IAL 的开关（已实测，重要）
+
+跑了对照实验：`renderprobe` 新增 `noial`（显式 false）和 `ial`（true）两个配置。结果：
+
+- 两者在 `foo\n\n{: id="x"}\n\nbar` 上都把 `{: id="x"}` 挂到了前一个段落上；
+- 但 `ial=true` 时节点会拿到 `ID`（还带 `updated`），文档也生成 ID；
+  `ial=false` 时只有 `Properties`。
+
+所以：**“块末尾单独一行的 IAL 挂到前一个块”这个行为不受那个开关控制**，
+而“生成/补全 ID”那部分才受控制。rebec 的默认配置应该只复现前者（带 `Properties`，不生成 ID）。
+具体代码路径仍未定位（IALStart 和 finalParseBlockIAL 都看着有开关保护），
+但行为已被实测钉死，实现按实测来。
+
 5. mindmap 的 `data-code`（2 条）、IR 图片插入符（2 条）、IR emoji 零宽空格（1 条）、
    IR 表格单元格末尾 `<br/>`（2 条）。
 6. **SV 渲摓器（Md2VditorSVDOM）完全未开始**，这是下一个大块。
