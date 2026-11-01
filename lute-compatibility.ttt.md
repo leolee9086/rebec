@@ -49,26 +49,51 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 
 **通过数（2197 条，default 配置）**：
 
-| 渲摓器 | 起点 | 现在 | 剩余 |
+| 渲染器 | 起点 | 现在 | 剩余 |
 | -------- | ------ | ------ | ---- |
-| md2html  | 2049   | 2190   | 7    |
+| md2html  | 2049   | 2194   | 3    |
 | vditor   | 2098   | 2197   | 0    |
 | ir       | 2126   | 2197   | 0    |
 | sv       | 未实现 | 未实现 | 全部 |
 
 **vditor（Md2VditorDOM）与 ir（Md2VditorIRDOM）在 2197 条 Lute 测试语料上已经全部逐字节一致。**
 
-### md2html 剩下的 7 条（全部是词法器/自动识别）
+### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
-- `#94` java、`#681` html、`#1204`/`#1205` ruby（`rb` 是别名）
-- `#93` mysql、`#431`/`#886` gdscript3——这三条是**没写语言、靠 chroma 的 Analyse 自动识别**
+`#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
+Lute 用 `chromalexers.Analyse` 自动认出语言，再把语言名写进 `class="language-…"`。
 
-所以剩下的工作分两块：再补 java/html/ruby 三个词法器，以及实现 chroma 的代码语言自动识别。
+读过实现了，它不是一个可单独实现的启发式：
+
+```go
+func (l *LexerRegistry) Analyse(text string) Lexer {
+	var picked Lexer; highest := float32(0.0)
+	for _, lexer := range l.Lexers {          // 遍历**整个注册表**
+		if analyser, ok := lexer.(Analyser); ok {
+			if weight := analyser.AnalyseText(text); weight > highest { … }
+		}
+	}
+}
+```
+
+所以要复现这两个结果，得有 mysql 和 gdscript3 两个词法器、它们各自的 `AnalyseText` 权重函数，
+以及整个注册表的相对权重。**没有全量词法器就做不了，也不应该只为了过这几条去拟合。**
+
+暂时**不**上“只拿现有 5 个词法器做 Analyse”的半成品：
+那样会把本来回落成纯文本的代码块误认成 go/java，比现在更错。
 
 ### 高亮目前的状态
 
 `src/lute/highlight.rs` 是格式器（行包装 + chroma 自己的转义），`highlight/lexers.rs` 是词法器。
-已实现 `go` 和 `js`。写词法器时踩到的两个事实：
+已实现 `go` / `js` / `java` / `html` / `ruby`。写词法器时踩到的三个事实：
+
+1. **不同语言的空白处理不一样**：Go 与 Java 的空白是 `w`（要包 span），
+   JS 与 Ruby 的空白就是普通文本。不能写成通用逻辑。
+2. **标识符默认类型也不同**：Go 是 `nx`，Java 与 Ruby 是 `n`。
+3. Go 里 `...` 是运算符、单个 `.` 是标点；`=` 是 `o`，`(` `)` `;` 是 `p`。
+
+另外：**空代码块不产生任何行包装**（`<code></code>`）。chroma 不会 EnsureNL 补换行——
+解析器给出的代码 tokens 本身就带换行，补了反而多一行。
 
 1. **不同语言的空白处理不一样**：Go 的空白是 `w`（Whitespace，要包 span），
    JS 的空白是普通文本、不包 span。不能写成通用逻辑。
@@ -89,7 +114,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 - **`node_text` 严格对齐 `ast.Node.Text()`**：原来多收了 `NodeEmojiUnicode`，
   导致两个 emoji 相邻时 `PreviousNodeText` 不为空，零宽空格没补。
 
-### 两个 Vditor 渲摓器各剩 1 条（都是“代码块里的插入符”）
+### 两个 Vditor 渲染器各剩 1 条（都是“代码块里的插入符”）
 
 - vditor `#1761`：`---‸` 的 YAML 头，期望 `<code data-type="yaml-front-matter"><wbr>\n`，
   rebec 直接写出了 `‸`。说明 rebec 这边该内容的 tokens 不是空的，还没查。
@@ -109,7 +134,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 只有 data-block）。我一开始把三条都改了，ir 直接退了 10 条，回滚后对了。
 
 代码块 `caretInInfo`：` ```‸ ` 这种 info 里带插入符的，Lute 会先删掉再取语言，
-并抑制 `display: none`。两个 Vditor 渲摓器都补了。
+并抑制 `display: none`。两个 Vditor 渲染器都补了。
 
 ### IR 剩下的 8 条（已定位，未做）
 
@@ -120,8 +145,8 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 - `#2190/#2191` 表格单元格末尾要补一个 `<br />` 占位符
 
 还有一条结构性的改善：新增 `src/lute/registered.rs`（由 `tools/jsprobe/gen_registered.cjs`
-从 Go 源码机械生成），里面是三个渲摓器各自登记过的节点类型清单。
-三个渲摓器的兜底分支从“默默跳过”改成 `render_default`：
+从 Go 源码机械生成），里面是三个渲染器各自登记过的节点类型清单。
+三个渲染器的兜底分支从“默默跳过”改成 `render_default`：
 **没登记的类型就输出 Lute 那句 `not found render function for node […]`，进、出各一次。**
 以后再有“节点被默默丢掉”的问题，会直接体现在差分里，而不是靠人肉盯。
 
@@ -131,9 +156,9 @@ IR/wysiwyg 代码块预览段的插入符删除。
 本轮修掉的真实缺陷（都验证过）：
 
 1. vditor 数学块缺收尾 `</div>`（10 条）。
-2. 删除线在三个渲摓器里完全没实现（HTML 用 `del`，wysiwyg 用 `s[data-marker]`，
+2. 删除线在三个渲染器里完全没实现（HTML 用 `del`，wysiwyg 用 `s[data-marker]`，
    IR 用 marker span + `s[data-newline]`）。
-3. `tagSrcPath` 缺失：HTML 块里 `src="//…"` 要补 `https:`。三个渲摓器都补了。
+3. `tagSrcPath` 缺失：HTML 块里 `src="//…"` 要补 `https:`。三个渲染器都补了。
 4. wysiwyg 标题 id 用错了值：Lute 用**原始**标题 ID（带 `#`），只有为空才回退到规范化 ID。
 5. 行内代码的零宽空格：判断“父是链接”时用了 `ancestors.last()`，那是它的直接父
    （NodeCodeSpan），应该看祖父。
@@ -164,7 +189,7 @@ IR/wysiwyg 代码块预览段的插入符删除。
    那两个字实际是 `not found render function for node [type=…, Tokens=…]`，
    Lute 确实会在找不到渲摓函数时写出它，但剩下的 840/875 两条差异真正缺的是
    **表格单元格里的 KramdownSpanIAL**（`{: style="width: 525px;"}` → `th style=…`）。
-   HTML 渲摓器的 `renderTableCell` 只从 `KramdownIAL` 里取 `style` 一项，再合入对齐样式。
+   HTML 渲染器的 `renderTableCell` 只从 `KramdownIAL` 里取 `style` 一项，再合入对齐样式。
 
 ### 关于块级 IAL 的开关（已实测，重要）
 
@@ -181,7 +206,7 @@ IR/wysiwyg 代码块预览段的插入符删除。
 
 5. mindmap 的 `data-code`（2 条）、IR 图片插入符（2 条）、IR emoji 零宽空格（1 条）、
    IR 表格单元格末尾 `<br/>`（2 条）。
-6. **SV 渲摓器（Md2VditorSVDOM）完全未开始**，这是下一个大块。
+6. **SV 渲染器（Md2VditorSVDOM）完全未开始**，这是下一个大块。
 
 ### 关键路径
 
