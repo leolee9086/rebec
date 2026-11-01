@@ -54,29 +54,36 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | md2html  | 2049   | 2194   | 3    |
 | vditor   | 2098   | 2197   | 0    |
 | ir       | 2126   | 2197   | 0    |
-| sv       | 0      | 2192   | 5    |
+| sv       | 0      | 2197   | 0    |
 
-**vditor（Md2VditorDOM）与 ir（Md2VditorIRDOM）在 2197 条 Lute 测试语料上已经全部逐字节一致。**
+**vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
+在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
 
-### SV 渲染器：2192/2197
+### SV 渲染器：2197/2197
 
-`src/lute/vditor_sv.rs` 已写完主体，`examples/sv_cases.rs` 接入同一套 2197 条判据。
+`src/lute/vditor_sv.rs` 已写完，`examples/sv_cases.rs` 接入同一套 2197 条判据。
 
 **`renderClass` 是 SV 的全部难点**。Go 的做法是：把 buffer 当 HTML 片段解析 → 给每个顶层元素
-追加 class → 重新序列化。我一开始想着“不写解析器、只改就开始标签”就能对上，实测不对。
-下面三件事都是重新序列化带来的副作用：
+追加 class → 重新序列化。一开始想着“不写解析器、只改就开始标签”就能对上，实测不对。
+下面四件事都是重新序列化带来的副作用：
 
 1. **class 追加在标签末尾**（`domSetAttrValue` 是 append）。
 2. **空元素归一成 `<br/>`**（Go 打印器不给空元素加空格）。
 3. **文本节点解实体再转义**，用 stdlib 那张表：`&quot;` 和裸引号都变成 `&#34;`，
    单引号变成 `&#39;`。
-
-还有一个：**孤立的结束标签会被丢掉**。`` `$x$` `` 在标题里时，Go 的 `renderInlineMathContent`
-会多写一个 `</code>`，但经过 `renderClass` 的解析，这个没配对的结束标签就没了。
-所以顶层判断要用**标签栈**，配对不上就丢弃。
+4. **孤立的结束标签会被丢掉**。`` `$x$` `` 在标题里时，Go 的 `renderInlineMathContent`
+   会多写一个 `</code>`，但经过 `renderClass` 的解析，这个没配对的结束标签就没了。
+   所以顶层判断要用**标签栈**，配对不上就丢弃。
 
 还有：**`Md2VditorSVDOM` 最后会把整段的插入符 `‸` 换成 `<wbr>`**（`vditor_sv.go` 第 64 行）。
 这是在入口方法里做的，不在渲染器里。
+
+另外两个容易推错的地方：
+
+- **脚注定义里的缩进是递归补的**。Go 把 `ast.Walk` 包在循环里，整棵子树每个块级节点都补一次，
+  所以列表补一次、列表项再补一次。只在顶层补会少一层。
+- **图片引用的标题是条件性跳过的**。Go 只在存在 `NodeLinkSpace` 兄弟时才把 `NodeLinkTitle`
+  一起 Unlink；折叠式引用（`![foo *bar*]`）没有空格，标题照样渲染。
 
 ### 一个大坑：`escape_html` 千万别改成数字实体
 
@@ -88,16 +95,19 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 我误把后者那张表当成前者，改完四套判据全线退步一千多条
 （md2html 2194→2078、vditor 2197→1121、ir 2197→1118、sv 2174→1110），已回滚。
 
-### SV 剩下 5 条
+### 下一步不是磨渲染器了
 
-- `#238`/`#239`/`#936`：脚注定义里的列表，`<span data-type="padding">` 少一层。
-  要对照 `renderFootnotesDef`（Go 第 398-432 行）重新核一遍，现在的缩进逻辑是推的。
-- `#1088`：`NodeLinkRefDef` 带标题时，标题那个 marker span 没输出。
-  现在只写了 label、冒号和 dest，结构可能和 Go 不一样。
-- `#1755`：脚注定义里的围栏代码块，`baz` 前面少一个 padding。
-  和 #238 同源，都是 `renderFootnotesDef` 里补 padding 的那段。
-- 行内数学写了个多余的 `</code>`（3 条）、列表 marker 里 padding 的位置（3 条）、
-  其余零散。
+四个渲染器里三个已经全量一致，md2html 剩下的 3 条卡在 chroma 词法器库上（不是能单独拧的 bug）。
+继续在渲染器上磨已经没多少油水，**真正没动过的是下面这些方法**，它们目前**一条判据都没有**：
+
+- `HTML2Md`（85 KB）、`Format`（61 KB）
+- `VditorDOM2Md` / `VditorDOM2HTML` / `VditorIRDOM2Md` / `VditorIRDOM2HTML`
+- `SpinVditorDOM` / `SpinVditorIRDOM` / `SpinVditorSVDOM`
+- `Md2BlockDOM` / `BlockDOM2Md` / `BlockDOM2HTML` 等
+- `RenderEChartsJSON` / `RenderKityMinderJSON` / `TextBundle` / `Sanitize`
+
+做法和渲染器一样：先用 `renderprobe` 或新探针把 Go 的真值算出来做成基准，
+再写差分脚本，再实现。**没有基准之前不能说“实现了”。**
 
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
