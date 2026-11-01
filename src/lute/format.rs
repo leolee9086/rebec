@@ -233,6 +233,311 @@ impl<'a> FormatRenderer<'a> {
                 self.newline();
                 Status::Continue
             }
+            "NodeLink" => {
+                self.link_text_auto_space(node, previous, next, true);
+                let link_type = node.get("LinkType").and_then(Value::as_u64).unwrap_or(0);
+                if link_type == 3 {
+                    // 引用链接：Go 自己拼 [text] 或 [text][label]，然后不再走孩子
+                    let text = super::render_base::find_child_by_type(node, "NodeLinkText")
+                        .map(data_bytes)
+                        .unwrap_or_default();
+                    let label = node
+                        .get("LinkRefLabel")
+                        .and_then(Value::as_str)
+                        .map(super::render_base::base64_decode)
+                        .unwrap_or_default();
+                    let text_str = String::from_utf8_lossy(&text).into_owned();
+                    if text == label {
+                        self.write_str(&format!("[{text_str}]"));
+                    } else {
+                        let label_str = String::from_utf8_lossy(&label).into_owned();
+                        self.write_str(&format!("[{text_str}][{label_str}]"));
+                    }
+                    return Status::SkipChildren;
+                }
+                if link_type == 1 {
+                    let dest = super::render_base::find_child_by_type(node, "NodeLinkDest")
+                        .map(data_bytes)
+                        .unwrap_or_default();
+                    self.write(&dest);
+                    return Status::SkipChildren;
+                }
+                Status::Continue
+            }
+            "NodeImage" => Status::Continue,
+            "NodeBang" => {
+                self.write_str("!");
+                Status::Continue
+            }
+            "NodeOpenBracket" => {
+                self.write_str("[");
+                Status::Continue
+            }
+            "NodeCloseBracket" => {
+                self.write_str("]");
+                Status::Continue
+            }
+            "NodeOpenParen" => {
+                self.write_str("(");
+                Status::Continue
+            }
+            "NodeCloseParen" => {
+                self.write_str(")");
+                Status::Continue
+            }
+            "NodeLess" => {
+                self.write_str("<");
+                Status::Continue
+            }
+            "NodeGreater" => {
+                self.write_str(">");
+                Status::Continue
+            }
+            "NodeOpenBrace" => {
+                self.write_str("{");
+                Status::Continue
+            }
+            "NodeCloseBrace" => {
+                self.write_str("}");
+                Status::Continue
+            }
+            "NodeLinkText" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeLinkSpace" => {
+                self.write_str(" ");
+                Status::Continue
+            }
+            "NodeLinkDest" => {
+                let tokens = data_bytes(node);
+                let path = super::render_base::link_path(
+                    &self.options.link_base,
+                    &self.options.link_prefix,
+                    &tokens,
+                );
+                self.write(&path);
+                Status::Continue
+            }
+            "NodeLinkTitle" => {
+                let escaped = super::html::escape_html(&data_bytes(node));
+                self.write_str("\"");
+                self.write(&escaped);
+                self.write_str("\"");
+                Status::Continue
+            }
+            "NodeInlineHTML" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeHTMLEntity" => {
+                let raw = node
+                    .get("HtmlEntityTokens")
+                    .and_then(Value::as_str)
+                    .map(super::render_base::base64_decode)
+                    .unwrap_or_else(|| data_bytes(node));
+                self.write(&raw);
+                Status::Continue
+            }
+            "NodeBackslashContent" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeBackslash" => {
+                self.write_str("\\");
+                Status::Continue
+            }
+            "NodeCodeSpan" => {
+                // AutoSpace 开了的话，行内代码两边看情况补空格
+                if self.options.auto_space {
+                    if let Some(previous) = previous {
+                        let text = previous_node_text(previous);
+                        if let Some(last) = text.chars().last() {
+                            if last.is_alphanumeric() {
+                                self.write_str(" ");
+                            }
+                        }
+                    }
+                }
+                Status::Continue
+            }
+            "NodeCodeSpanOpenMarker" => {
+                self.write_str("`");
+                let marker_len = ancestors
+                    .last()
+                    .and_then(|parent| parent.get("CodeMarkerLen"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1);
+                if marker_len > 1 {
+                    self.write_str("`");
+                    let next_first = next
+                        .map(|follow| data_bytes(follow))
+                        .and_then(|tokens| String::from_utf8_lossy(&tokens).chars().next());
+                    if next_first == Some('`') {
+                        self.write_str(" ");
+                    }
+                }
+                Status::Continue
+            }
+            "NodeCodeSpanContent" => {
+                let mut tokens = data_bytes(node);
+                if super::render_base::parent_is(ancestors, "NodeTableCell") {
+                    let text = String::from_utf8_lossy(&tokens)
+                        .replace("\\|", "|")
+                        .replace('|', "\\|")
+                        .replace("<br/>", "");
+                    tokens = text.into_bytes();
+                }
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeCodeSpanCloseMarker" => {
+                let marker_len = ancestors
+                    .last()
+                    .and_then(|parent| parent.get("CodeMarkerLen"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1);
+                if marker_len > 1 {
+                    let previous_last = previous
+                        .map(|before| data_bytes(before))
+                        .and_then(|tokens| String::from_utf8_lossy(&tokens).chars().last());
+                    if previous_last == Some('`') {
+                        self.write_str(" ");
+                    }
+                    self.write_str("`");
+                }
+                self.write_str("`");
+                Status::Continue
+            }
+            "NodeInlineMath" => Status::Continue,
+            "NodeInlineMathOpenMarker" | "NodeInlineMathCloseMarker" => {
+                self.write_str("$");
+                Status::Continue
+            }
+            "NodeInlineMathContent" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeMathBlock" => {
+                self.newline();
+                Status::Continue
+            }
+            "NodeMathBlockOpenMarker" | "NodeMathBlockCloseMarker" => {
+                self.write_str("$$");
+                self.write_str("\n");
+                Status::Continue
+            }
+            "NodeMathBlockContent" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                self.write_str("\n");
+                Status::Continue
+            }
+            "NodeCodeBlock" => Status::Continue,
+            "NodeBlockquote" => {
+                self.newline_before_block(node, previous);
+                self.push_buffer();
+                Status::Continue
+            }
+            "NodeBlockquoteMarker" => Status::Continue,
+            "NodeCodeBlockFenceOpenMarker" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeCodeBlockFenceInfoMarker" => {
+                let info = node
+                    .get("CodeBlockInfo")
+                    .and_then(Value::as_str)
+                    .map(super::render_base::base64_decode)
+                    .unwrap_or_default();
+                self.write(&info);
+                self.write_str("\n");
+                Status::Continue
+            }
+            "NodeCodeBlockCode" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeCodeBlockFenceCloseMarker" => {
+                self.newline();
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                self.newline();
+                if !is_last_node(node, ancestors) {
+                    let block = ancestors.last().copied().unwrap_or(node);
+                    if self.without_kramdown_block_ial(block, ancestors) {
+                        self.write_str("\n");
+                    }
+                }
+                Status::Continue
+            }
+            "NodeEmphasis" | "NodeStrong" | "NodeStrikethrough" | "NodeMark" | "NodeSup"
+            | "NodeSub" | "NodeUnderline" | "NodeKbd" => {
+                self.text_auto_space(node, previous, next, true);
+                Status::Continue
+            }
+            "NodeEmA6kOpenMarker" | "NodeEmA6kCloseMarker" => {
+                self.write_str("*");
+                Status::Continue
+            }
+            "NodeEmU8eOpenMarker" | "NodeEmU8eCloseMarker" => {
+                self.write_str("_");
+                Status::Continue
+            }
+            "NodeStrongA6kOpenMarker" | "NodeStrongA6kCloseMarker" => {
+                self.write_str("**");
+                Status::Continue
+            }
+            "NodeStrongU8eOpenMarker" | "NodeStrongU8eCloseMarker" => {
+                self.write_str("__");
+                Status::Continue
+            }
+            "NodeStrikethrough1OpenMarker" | "NodeStrikethrough1CloseMarker" => {
+                self.write_str("~");
+                Status::Continue
+            }
+            "NodeStrikethrough2OpenMarker" | "NodeStrikethrough2CloseMarker" => {
+                self.write_str("~~");
+                Status::Continue
+            }
+            "NodeMark1OpenMarker" | "NodeMark1CloseMarker" => {
+                self.write_str("=");
+                Status::Continue
+            }
+            "NodeMark2OpenMarker" | "NodeMark2CloseMarker" => {
+                self.write_str("==");
+                Status::Continue
+            }
+            "NodeSupOpenMarker" | "NodeSupCloseMarker" => {
+                self.write_str("^");
+                Status::Continue
+            }
+            "NodeSubOpenMarker" | "NodeSubCloseMarker" => {
+                self.write_str("~");
+                Status::Continue
+            }
+            "NodeHTMLBlock" => {
+                self.newline_before_block(node, previous);
+                let tokens = super::render_base::tag_src_path(
+                    &self.options.link_base,
+                    &self.options.link_prefix,
+                    CARET,
+                    &data_bytes(node),
+                );
+                self.write(&tokens);
+                self.newline();
+                if !is_last_node(node, ancestors) && self.without_kramdown_block_ial(node, ancestors)
+                {
+                    self.write_str("\n");
+                }
+                Status::Continue
+            }
             _ => self.render_default(node),
         }
     }
@@ -302,8 +607,46 @@ impl<'a> FormatRenderer<'a> {
                 self.render_list_item_exit(node, ancestors);
                 Status::Continue
             }
+            "NodeBlockquote" => {
+                self.render_blockquote_exit(node, ancestors);
+                Status::Continue
+            }
             "NodeTaskListItemMarker" => {
                 self.write_str(" ");
+                Status::Continue
+            }
+            "NodeLink" => {
+                // 对应 LinkTextAutoSpaceNext：链接文字和后面紧邻的文本之间该不该补空格
+                let next = sibling_after(node, ancestors);
+                self.link_text_auto_space(node, None, next, false);
+                Status::Continue
+            }
+            "NodeCodeSpan" => {
+                // 对应 renderCodeSpan 的退出分支：后面紧跟的文本首字符是字母或数字时补空格
+                if self.options.auto_space {
+                    if let Some(next) = sibling_after(node, ancestors) {
+                        let text = previous_node_text(next);
+                        if let Some(first) = text.chars().next() {
+                            if first.is_alphanumeric() {
+                                self.write_str(" ");
+                            }
+                        }
+                    }
+                }
+                Status::Continue
+            }
+            "NodeMathBlock" => {
+                if !is_last_node(node, ancestors)
+                    && self.without_kramdown_block_ial(node, ancestors)
+                {
+                    self.write_str("\n");
+                }
+                Status::Continue
+            }
+            "NodeEmphasis" | "NodeStrong" | "NodeStrikethrough" | "NodeMark" | "NodeSup"
+            | "NodeSub" | "NodeUnderline" | "NodeKbd" => {
+                let next = sibling_after(node, ancestors);
+                self.text_auto_space(node, None, next, false);
                 Status::Continue
             }
             _ => self.render_default(node),
@@ -319,6 +662,147 @@ impl<'a> FormatRenderer<'a> {
         let tokens = data_bytes(node);
         self.write_str(&super::registered::not_found(node_type, &tokens));
         Status::Continue
+    }
+
+    /// 对应 LinkTextAutoSpacePrevious / LinkTextAutoSpaceNext。
+    ///
+    /// 只在开 AutoSpace 时起作用：链接文字与相邻的纯文本之间，按 Lute 的
+    /// `allowSpace` 规则补一个空格。
+    fn link_text_auto_space(
+        &mut self,
+        node: &Value,
+        previous: Option<&Value>,
+        next: Option<&Value>,
+        is_previous: bool,
+    ) {
+        if !self.options.auto_space {
+            return;
+        }
+        let Some(text) = super::render_base::find_child_by_type(node, "NodeLinkText") else {
+            return;
+        };
+        let text_tokens = data_bytes(text);
+        if text_tokens.is_empty() {
+            return;
+        }
+        if is_previous {
+            let Some(previous) = previous else { return };
+            if previous.get("Type").and_then(Value::as_str) != Some("NodeText") {
+                return;
+            }
+            let previous_tokens = data_bytes(previous);
+            let Some(prev_last) = String::from_utf8_lossy(&previous_tokens).chars().last() else {
+                return;
+            };
+            let first = String::from_utf8_lossy(&text_tokens).chars().next();
+            if let Some(first) = first {
+                if super::space::allow_space(prev_last, first) {
+                    self.write_str(" ");
+                }
+            }
+        } else {
+            let Some(next) = next else { return };
+            if next.get("Type").and_then(Value::as_str) != Some("NodeText") {
+                return;
+            }
+            let next_tokens = data_bytes(next);
+            let Some(next_first) = String::from_utf8_lossy(&next_tokens).chars().next() else {
+                return;
+            };
+            let last = String::from_utf8_lossy(&text_tokens).chars().last();
+            if let Some(last) = last {
+                if super::space::allow_space(last, next_first) {
+                    self.write_str(" ");
+                }
+            }
+        }
+    }
+
+    /// 对应 TextAutoSpacePrevious / TextAutoSpaceNext。
+    ///
+    /// 强调、加粗这类行内包装节点，进入时看前面、退出时看后面，
+    /// 按 `allowSpace` 规则决定要不要补一个空格。
+    fn text_auto_space(
+        &mut self,
+        node: &Value,
+        previous: Option<&Value>,
+        next: Option<&Value>,
+        is_previous: bool,
+    ) {
+        if !self.options.auto_space {
+            return;
+        }
+        let own = super::render_base::node_text(node);
+        let Some(own_first) = own.chars().next() else {
+            return;
+        };
+        let Some(own_last) = own.chars().last() else {
+            return;
+        };
+        if is_previous {
+            if let Some(previous) = previous {
+                let text = previous_node_text(previous);
+                if let Some(last) = text.chars().last() {
+                    if super::space::allow_space(last, own_first) {
+                        self.write_str(" ");
+                    }
+                }
+            }
+        } else if let Some(next) = next {
+            let text = previous_node_text(next);
+            if let Some(first) = text.chars().next() {
+                if super::space::allow_space(own_last, first) {
+                    self.write_str(" ");
+                }
+            }
+        }
+    }
+
+    /// 对应 renderBlockquote 的退出部分：把整段每行加上 `> ` 前缀。
+    fn render_blockquote_exit(&mut self, node: &Value, ancestors: &[&Value]) {
+        let content = self.stack.pop().unwrap_or_default();
+        let mut lines: Vec<&str> = content.split('\n').collect();
+        // 末尾连着两行空白时只去掉最后一行（对应 Go 里那个 2 < length 的判断）
+        if lines.len() > 2
+            && is_blank_line(lines[lines.len() - 1])
+            && is_blank_line(lines[lines.len() - 2])
+        {
+            lines.pop();
+        }
+        // 已经在根这一层时，末尾一行空白也要去掉
+        if self.stack.len() == 1 {
+            if lines.len() > 1 && is_blank_line(lines[lines.len() - 1]) {
+                lines.pop();
+            }
+        }
+
+        let mut quoted = String::with_capacity(content.len() + lines.len() * 2);
+        for line in &lines {
+            if line.is_empty() {
+                quoted.push_str(">\n");
+                continue;
+            }
+            if line.starts_with('>') {
+                quoted.push('>');
+            } else {
+                quoted.push_str("> ");
+            }
+            quoted.push_str(line);
+            quoted.push('\n');
+        }
+        let mut buf = quoted.trim_matches([' ', '\t', '\n']).to_string();
+        self.current().push_str(&buf);
+        self.touch(&buf);
+        // 再把整层内容裁一次空白（Go 是先把 writer 内容 trim 再回写）
+        buf = self.current().trim_matches([' ', '\t', '\n']).to_string();
+        self.current().clear();
+        self.last_out.clear();
+        self.write_str(&buf);
+        if !super::render_base::parent_is(ancestors, "NodeTableCell")
+            && self.without_kramdown_block_ial(node, ancestors)
+        {
+            self.write_str("\n\n");
+        }
     }
 
     /// 对应 withoutKramdownBlockIAL：节点本身没有 IAL、或者下一个兄弟不是 IAL 节点时为真。
@@ -487,8 +971,7 @@ fn task_list_item_marker(node: &Value) -> char {
 }
 
 /// 取同一个父节点下、排在 node 后面的那个兄弟。
-fn sibling_after<'a>(node: &Value, ancestors: &[&'a Value]) -> Option<&'a Value> {
-    let parent = ancestors.last()?;
+fn sibling_after<'a>(node: &Value, ancestors: &[&'a Value]) -> Option<&'a Value> {    let parent = ancestors.last()?;
     let children = parent.get("Children").and_then(Value::as_array)?;
     let index = children
         .iter()
@@ -531,4 +1014,36 @@ fn is_block_type(node_type: &str) -> bool {
             | "NodeMindmap"
             | "NodeMindmapItem"
     )
+}
+
+/// 对应 lex.IsBlank：只含空格或制表符（不含换行）。
+fn is_blank_line(line: &str) -> bool {
+    line.chars().all(|ch| ch == ' ' || ch == '\t')
+}
+
+/// 对应 ast.Node.PreviousNodeText：把前面那个节点的可见文本取出来。
+///
+/// 真正的实现会沿 Previous 链一路往回收集，直到碰上非行内节点；
+/// 这里只用得到“最后一个字符是不是字母/数字”，所以取紧邻节点的文本就够了。
+fn previous_node_text(node: &Value) -> String {
+    let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+    if matches!(node_type, "NodeText" | "NodeLinkText" | "NodeCodeSpanContent") {
+        return String::from_utf8_lossy(&data_bytes(node)).into_owned();
+    }
+    String::new()
+}
+
+/// 对应 isLastNode：这个节点是不是文档里最后一个节点。
+///
+/// 沿祖先链往上看：自己没下一个兄弟、且所有祖先也都没下一个兄弟，才算最后一个。
+fn is_last_node(node: &Value, ancestors: &[&Value]) -> bool {
+    if sibling_after(node, ancestors).is_some() {
+        return false;
+    }
+    for index in (0..ancestors.len()).rev() {
+        if sibling_after(ancestors[index], &ancestors[..index]).is_some() {
+            return false;
+        }
+    }
+    true
 }
