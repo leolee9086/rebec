@@ -55,6 +55,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | vditor   | 2098   | 2197   | 0    |
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
+| format   | 0      | 1986   | 210  |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
