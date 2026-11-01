@@ -52,9 +52,31 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | 渲摓器 | 起点 | 现在 | 剩余 |
 | -------- | ------ | ------ | ---- |
 | md2html  | 2049   | 2168   | 29   |
-| vditor   | 2098   | 2193   | 4    |
-| ir       | 2126   | 2189   | 8    |
+| vditor   | 2098   | 2196   | 1    |
+| ir       | 2126   | 2196   | 1    |
 | sv       | 未实现 | 未实现 | 全部 |
+
+### 本轮又修掉的
+
+- **脑图 `data-code`**：新增 `src/lute/mindmap.rs`（`echarts_mindmap` / `echarts_mindmap_str`），
+  按 Lute 的 `needRoot` 规则出树图 JSON，再走一遍 `encode_destination`。
+  wysiwyg 与 IR 都输出了；IR 预览段不走高亮时要用 `<div>` 而不是 `<code>`。
+- **IR 表格单元格末尾的 `<br>`**：要再补一个占位 `<br />`（`ensureVditorTableCellBrPlaceholder`），
+  否则转回 Markdown 时会丢。
+- **IR 图片插入符**：`need_reset_caret` 在 enter 算、在 exit 用——exit 的调用点拿不到 `next`，
+  所以在那里重算永远是假，插入符被后面的文本带到 span 之后。改成用字段传递。
+- **`node_text` 严格对齐 `ast.Node.Text()`**：原来多收了 `NodeEmojiUnicode`，
+  导致两个 emoji 相邻时 `PreviousNodeText` 不为空，零宽空格没补。
+
+### 两个 Vditor 渲摓器各剩 1 条（都是“代码块里的插入符”）
+
+- vditor `#1761`：`---‸` 的 YAML 头，期望 `<code data-type="yaml-front-matter"><wbr>\n`，
+  rebec 直接写出了 `‸`。说明 rebec 这边该内容的 tokens 不是空的，还没查。
+- ir `#1784`：列表里 ` ```‸ `，期望 `<code>\n`（没有 `<wbr>`），rebec 是 `<code><wbr>\n`。
+  意味着 Lute 那边的代码内容不是空串（可能是 `\n`），是解析器层面的差异。
+
+这两条是同一种毛病（插入符落在代码块边界时 tokens 归谁），
+应该一起查解析器而不是分别打补丁。
 
 ### 块级 IAL：那个找不到的开关路径就是它
 
