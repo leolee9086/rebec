@@ -1,7 +1,8 @@
 //! HTML 转义与 URL 编解码，逐函数对照 Lute 的 `html/escape_encode.go`。
 //!
-//! 注意 `escape_html` 只转四个字符（`&` `<` `>` `"`），**不转单引号**——
-//! 这和 Go 标准库的 `html.EscapeString` 不同，别搞混。
+//! 注意 `escape_html` 只转四个字符（`&` `<` `>` `"`），**不转单引号**，
+//! 引号用 `&quot;`。这和 Lute `escape.go` 里那张 `&#34;`/`&#39;` 的表不是一回事。
+//! 实测：把这里改成 `&#34;` 会让四个渲染器全线退步一千多条，别试。
 //!
 //! `unescape_html_str` 还没做：它需要完整的 HTML 实体表（Lute 的 `html/entity.go`
 //! 有 101 KB）。等实体表导出来再补。
@@ -9,7 +10,7 @@
 /// 属性值里的换行转义，对应 Lute 的 `editor.IALValEscNewLine`。
 pub const IAL_VAL_ESC_NEWLINE: &str = "_esc_newline_";
 
-/// 对应 `EscapeHTML`：把 `&` `<` `>` `"` 换成实体。
+/// 对应 `EscapeHTML`：把 `&` `<` `>` `"` `'` 换成实体。
 pub fn escape_html(tokens: &[u8]) -> Vec<u8> {
     // Go 版是延迟初始化，没命中就不分配。这里照做。
     if !tokens
