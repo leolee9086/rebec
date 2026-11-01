@@ -231,7 +231,7 @@ fn add_class_to_top_level(fragment: &str, class: &str) -> String {
             while index < bytes.len() && bytes[index] != b'<' {
                 index += 1;
             }
-            out.push_str(&fragment[start..index]);
+            out.push_str(&re_escape_text(&fragment[start..index]));
             continue;
         }
         let Some(close) = fragment[index..].find('>').map(|pos| index + pos) else {
@@ -259,12 +259,21 @@ fn add_class_to_top_level(fragment: &str, class: &str) -> String {
         }
         index = close + 1;
     }
-    // Go 那边是解析成 DOM 再序列化，序列化时有两处规范化：
-    // 1. 空元素写成 `<br/>`（无空格），我们的片段里只有 br / img 受影响；
-    // 2. 文本内容会先解实体再重新转义，而 Go 的打印器把引号写成 `&#34;`、
-    //    单引号写成 `&#39;`（stdlib 那张表），所以 `&quot;` 会变成 `&#34;`。
     out.replace(" />", "/>")
-        .replace("&quot;", "&#34;")
+}
+
+/// 重新序列化时对**文本节点**的再转义。
+///
+/// Go 的流程是“解实体 → 再转义”，用的是 stdlib 那张表（引号 `&#34;`、单引号 `&#39;`）。
+/// 所以：`&quot;` 要变成 `&#34;`，裸引号也要变成 `&#34;`；
+/// `&amp;` / `&lt;` / `&gt;` 解完再转义是稳定的，不用动。
+fn re_escape_text(text: &str) -> String {
+    if !text.contains('"') && !text.contains('\'') && !text.contains("&quot;") {
+        return text.to_string();
+    }
+    text.replace("&quot;", "&#34;")
+        .replace('"', "&#34;")
+        .replace('\'', "&#39;")
 }
 
 /// 取一个标签的标签名，结束标签会先去掉 `/`。
