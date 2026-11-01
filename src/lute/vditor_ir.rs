@@ -26,6 +26,9 @@ pub struct IrRenderer<'a> {
     link_ref_defs: std::collections::HashMap<String, (String, String)>,
     /// 图片渲染时把插入符从后一段文本挪到前面，标记一下让 render_text 删掉原来那个。
     skip_next_caret: bool,
+    /// 图片的插入符要不要挪到前面。enter 时算好，exit 时用——
+    /// exit 的调用点拿不到 next，不能在那里重新判断。
+    image_caret_pending: bool,
     /// 全量脚注定义（文档顺序、不去重），对应 Tree.indexFootnotesDefs。
     footnote_index: Vec<Value>,
 }
@@ -166,6 +169,7 @@ impl<'a> IrRenderer<'a> {
             heading_index: 0,
             link_ref_defs: std::collections::HashMap::new(),
             skip_next_caret: false,
+            image_caret_pending: false,
             footnote_index: Vec::new(),
         }
     }
@@ -1395,6 +1399,7 @@ impl<'a> IrRenderer<'a> {
             .unwrap_or(false);
 
         if entering {
+            self.image_caret_pending = need_reset_caret;
             let text = ir_text(node);
             let mut class = "vditor-ir__node".to_string();
             if text.contains(CARET) || need_reset_caret {
@@ -1409,7 +1414,8 @@ impl<'a> IrRenderer<'a> {
         }
 
         // 插入符要从后面的文本挪到图片前面
-        if need_reset_caret {
+        if self.image_caret_pending {
+            self.image_caret_pending = false;
             self.write_str(&CARET.to_string());
             self.skip_next_caret = true;
         }
