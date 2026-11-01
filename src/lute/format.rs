@@ -350,6 +350,12 @@ impl<'a> FormatRenderer<'a> {
                 self.write_str("\\");
                 Status::Continue
             }
+            "NodeEmojiAlias" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeEmoji" | "NodeEmojiUnicode" | "NodeEmojiImg" => Status::Continue,
             "NodeCodeSpan" => {
                 // AutoSpace 开了的话，行内代码两边看情况补空格
                 if self.options.auto_space {
@@ -522,8 +528,7 @@ impl<'a> FormatRenderer<'a> {
                 self.write_str("~");
                 Status::Continue
             }
-            "NodeHTMLBlock" => {
-                self.newline_before_block(node, previous);
+            "NodeHTMLBlock" => {                self.newline_before_block(node, previous);
                 let tokens = super::render_base::tag_src_path(
                     &self.options.link_base,
                     &self.options.link_prefix,
@@ -762,18 +767,10 @@ impl<'a> FormatRenderer<'a> {
     fn render_blockquote_exit(&mut self, node: &Value, ancestors: &[&Value]) {
         let content = self.stack.pop().unwrap_or_default();
         let mut lines: Vec<&str> = content.split('\n').collect();
-        // 末尾连着两行空白时只去掉最后一行（对应 Go 里那个 2 < length 的判断）
-        if lines.len() > 2
-            && is_blank_line(lines[lines.len() - 1])
-            && is_blank_line(lines[lines.len() - 2])
-        {
+        // 末尾的空白行全部去掉：它们只是段落收尾留下的换行，
+        // 保留就会多出一行孤零零的 `>`。中间的空白行要留着（引用块内部的分段）。
+        while lines.len() > 1 && is_blank_line(lines[lines.len() - 1]) {
             lines.pop();
-        }
-        // 已经在根这一层时，末尾一行空白也要去掉
-        if self.stack.len() == 1 {
-            if lines.len() > 1 && is_blank_line(lines[lines.len() - 1]) {
-                lines.pop();
-            }
         }
 
         let mut quoted = String::with_capacity(content.len() + lines.len() * 2);
