@@ -827,8 +827,9 @@ impl<'a> HtmlRenderer<'a> {
             if self.options.code_syntax_highlight && !pre_div {
                 let code = String::from_utf8_lossy(&tokens).into_owned();
                 let highlighted = super::highlight::highlight(&code, &language);
-                // 高亮路径下 <pre> 也要带上块级 IAL
-                let pre_attrs = properties_attrs(node);
+                // 块级 IAL 挂在 NodeCodeBlock 上，这里是它的孩子，要取父节点
+                let block = ancestors.last().copied().unwrap_or(node);
+                let pre_attrs = properties_attrs(block);
                 self.tag_owned("pre", &pre_attrs, false);
                 if highlighted.language.is_empty() {
                     self.write_str("<code class=\"highlight-chroma\">");
@@ -843,7 +844,8 @@ impl<'a> HtmlRenderer<'a> {
             }
             // Lute 在进入这段之前就写了 <pre>（preDiv 时不写）
             if !pre_div {
-                let pre_attrs = properties_attrs(node);
+                let block = ancestors.last().copied().unwrap_or(node);
+                let pre_attrs = properties_attrs(block);
                 self.tag_owned("pre", &pre_attrs, false);
             }
             if !info.is_empty() {
