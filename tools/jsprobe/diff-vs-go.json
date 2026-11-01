@@ -2,8 +2,8 @@
  "md2html": {
   "stats": {
    "total": 2197,
-   "pass": 2158,
-   "diff": 39,
+   "pass": 2159,
+   "diff": 38,
    "missing": 0
   },
   "groups": [
@@ -163,12 +163,6 @@
     "sig": "<ol || _id=\"20240213105912-tb => >_<li></li>_</ol>_<p>2",
     "examples": [
      824
-    ]
-   },
-   {
-    "sig": "head>_<tr>_<th || _style=\"width:_525px;\" => ><img_src=\"assets/bar-",
-    "examples": [
-     840
     ]
    },
    {
@@ -420,15 +414,6 @@
     "got": "<ol>\n<li></li>\n</ol>\n<p>2<br />\n{: id=&quot;20240213105915-mr7tq30&quot; updated=&quot;20240213105915&quot;}</p>\n"
    },
    {
-    "example": 840,
-    "file": "m2p_test.go",
-    "at": 24,
-    "sig": "head>_<tr>_<th || _style=\"width:_525px;\" => ><img_src=\"assets/bar-",
-    "markdown": "|![foo](assets/bar-20211228205701-btntjdp.png \"abc\"){: style=\"width: 525px;\"}|\n| ---------------|",
-    "want": "<table>\n<thead>\n<tr>\n<th style=\"width: 525px;\"><img src=\"assets/bar-20211228205701-btntjdp.png\" alt=\"foo\" title=\"abc\" /></th>\n</tr>\n</thead>\n</table>\n",
-    "got": "<table>\n<thead>\n<tr>\n<th><img src=\"assets/bar-20211228205701-btntjdp.png\" alt=\"foo\" title=\"abc\" /></th>\n</tr>\n</thead>\n</table>\n"
-   },
-   {
     "example": 848,
     "file": "m2p_test.go",
     "at": 2,
@@ -559,18 +544,11 @@
  "vditor": {
   "stats": {
    "total": 2197,
-   "pass": 2175,
-   "diff": 22,
+   "pass": 2182,
+   "diff": 15,
    "missing": 0
   },
   "groups": [
-   {
-    "sig": "\"2\"><code>bar_ || _</code></pre></div></ => ‸_</code></pre></div><",
-    "examples": [
-     1768,
-     1775
-    ]
-   },
    {
     "sig": "data-block=\"0\" || _id=\"20201122125319-t7 => >foo_{:_id=&quot;20201",
     "examples": [
@@ -620,12 +598,6 @@
     ]
    },
    {
-    "sig": "=\"abc\"_/></th> || not_found_render_funct => </tr></thead></table>",
-    "examples": [
-     840
-    ]
-   },
-   {
     "sig": "data-block=\"0\" || _style=\"color:_green\"> => >foo_{:_style=&quot;co",
     "examples": [
      848
@@ -635,12 +607,6 @@
     "sig": "data-block=\"0\" || _id=\"20220426085739-6f => >{{{row_{:_id=&quot;20",
     "examples": [
      870
-    ]
-   },
-   {
-    "sig": "<tr><th>_</th> || not_found_render_funct => <th>_</th><th>_</th></",
-    "examples": [
-     875
     ]
    },
    {
@@ -662,27 +628,9 @@
     ]
    },
    {
-    "sig": "er=\"2\"><code>f || _</code></pre></div> => ‸_</code></pre></div>",
-    "examples": [
-     1780
-    ]
-   },
-   {
     "sig": "-wysiwyg__pre\" || ><code><wbr>_</code></ => _style=\"display:_none\"",
     "examples": [
      1784
-    ]
-   },
-   {
-    "sig": "><code>foo_``` || _</code></pre></div> => ‸_</code></pre></div>",
-    "examples": [
-     1789
-    ]
-   },
-   {
-    "sig": "><code>bar_baz || _</code></pre></div></ => ‸_</code></pre></div><",
-    "examples": [
-     1805
     ]
    },
    {
@@ -766,15 +714,6 @@
     "got": "ker=\"*\" data-block=\"0\"><li data-marker=\"*\"><p data-block=\"0\">{: id=&quot;20210410235101-qckdxca&quot;}foo\n{: id=&quot;20210411001135-u2jnm4r&quot;}</p></li></ul>"
    },
    {
-    "example": 840,
-    "file": "m2p_test.go",
-    "at": 115,
-    "sig": "=\"abc\"_/></th> || not_found_render_funct => </tr></thead></table>",
-    "markdown": "|![foo](assets/bar-20211228205701-btntjdp.png \"abc\"){: style=\"width: 525px;\"}|\n| ---------------|",
-    "want": "ar-20211228205701-btntjdp.png\" alt=\"foo\" title=\"abc\" /></th>not found render function for node [type=NodeKramdownSpanIAL, Tokens={: style=\"width: 525px;\"}]not found render function for node [type=Node",
-    "got": "ar-20211228205701-btntjdp.png\" alt=\"foo\" title=\"abc\" /></th></tr></thead></table>"
-   },
-   {
     "example": 848,
     "file": "m2p_test.go",
     "at": 17,
@@ -791,15 +730,6 @@
     "markdown": "{{{row\n{: id=\"20220426085736-e2v2fzx\"}\n\n{: id=\"20220426085738-q96jknf\"}\n\n{: id=\"20220426085739-6f0aec3\"}\n\n}}}\n{: id=\"20220426085744-ipdufm6\"}\n",
     "want": "<p data-block=\"0\" id=\"20220426085739-6f0aec3\">{{{row\n{: id=&quot;20220426085736-e2v2fzx&quot;}</p><p data-block=\"0\">}}}\n{: id=&quot;20220426085744-ipdufm6&qu",
     "got": "<p data-block=\"0\">{{{row\n{: id=&quot;20220426085736-e2v2fzx&quot;}</p><p data-block=\"0\">}}}\n{: id=&quot;20220426085744-ipdufm6&quot;}</p>"
-   },
-   {
-    "example": 875,
-    "file": "m2p_test.go",
-    "at": 215,
-    "sig": "<tr><th>_</th> || not_found_render_funct => <th>_</th><th>_</th></",
-    "markdown": "|{: colspan=\"1\" rowspan=\"3\"}col1‸<br /> |col2|col3|\n|{: class=\"fn__none\"}|||\n|{: class=\"fn__none\"}|||\n| ----------| ------| ------|\n{: id=\"20220216000010-g61t0xu\" updated=\"20220216000039\" colgroup=\"||\"}",
-    "want": "one&quot;}|||</p><table data-block=\"0\"><thead><tr><th> </th>not found render function for node [type=NodeKramdownSpanIAL, Tokens={: class=\"fn__none\"}]not found render function for node [type=NodeKramd",
-    "got": "one&quot;}|||</p><table data-block=\"0\"><thead><tr><th> </th><th> </th><th> </th></tr></thead><tbody><tr><td>{: id=&quot;20220216000010-g61t0xu&quot; updated=&quot;20220216000039&quot; colgroup=&quot;<"
    },
    {
     "example": 1006,
@@ -829,33 +759,6 @@
     "got": "er\" data-block=\"0\"><pre><code data-type=\"yaml-front-matter\">‸</code></pre></div>"
    },
    {
-    "example": 1768,
-    "file": "spin_sv_test.go",
-    "at": 343,
-    "sig": "\"2\"><code>bar_ || _</code></pre></div></ => ‸_</code></pre></div><",
-    "markdown": "> 1. foo\n> 2. ```\n>    bar\n>    ‸\n>    ```",
-    "want": "e class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>bar\n\n</code></pre></div></li></ol></blockquote>",
-    "got": "e class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>bar\n‸\n</code></pre></div></li></ol></blockquote>"
-   },
-   {
-    "example": 1775,
-    "file": "spin_sv_test.go",
-    "at": 264,
-    "sig": "\"2\"><code>bar_ || _</code></pre></div></ => ‸_</code></pre></div><",
-    "markdown": "> foo\n> \n> ```\n> bar\n> ‸\n> ```",
-    "want": "e class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>bar\n\n</code></pre></div></blockquote>",
-    "got": "e class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>bar\n‸\n</code></pre></div></blockquote>"
-   },
-   {
-    "example": 1780,
-    "file": "spin_sv_test.go",
-    "at": 206,
-    "sig": "er=\"2\"><code>f || _</code></pre></div> => ‸_</code></pre></div>",
-    "markdown": "    f‸",
-    "want": "<pre class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>f\n</code></pre></div>",
-    "got": "<pre class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>f‸\n</code></pre></div>"
-   },
-   {
     "example": 1784,
     "file": "spin_sv_test.go",
     "at": 199,
@@ -863,24 +766,6 @@
     "markdown": "* foo\n  ```‸",
     "want": "block=\"0\" data-marker=\"```\"><pre class=\"vditor-wysiwyg__pre\"><code><wbr>\n</code></pre><pre class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code></code></pre></div></li></ul>",
     "got": "block=\"0\" data-marker=\"```\"><pre class=\"vditor-wysiwyg__pre\" style=\"display: none\"><code class=\"language-‸\"><wbr>\n</code></pre><pre class=\"vditor-wysiwyg__preview\" data-render=\"2\"><code class=\"languag"
-   },
-   {
-    "example": 1789,
-    "file": "spin_sv_test.go",
-    "at": 218,
-    "sig": "><code>foo_``` || _</code></pre></div> => ‸_</code></pre></div>",
-    "markdown": "```\nfoo\n```‸",
-    "want": "lass=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>foo\n```\n</code></pre></div>",
-    "got": "lass=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>foo\n```‸\n</code></pre></div>"
-   },
-   {
-    "example": 1805,
-    "file": "spin_sv_test.go",
-    "at": 294,
-    "sig": "><code>bar_baz || _</code></pre></div></ => ‸_</code></pre></div><",
-    "markdown": "* foo\n  ```\n  bar\n  baz‸\n  ```\n",
-    "want": "lass=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>bar\nbaz\n</code></pre></div></li></ul>",
-    "got": "lass=\"vditor-wysiwyg__preview\" data-render=\"2\"><code>bar\nbaz‸\n</code></pre></div></li></ul>"
    },
    {
     "example": 2179,
@@ -896,18 +781,11 @@
  "ir": {
   "stats": {
    "total": 2197,
-   "pass": 2182,
-   "diff": 15,
+   "pass": 2189,
+   "diff": 8,
    "missing": 0
   },
   "groups": [
-   {
-    "sig": "\"2\"><code>bar_ || _</code></pre><span_da => ‸_</code></pre><span_d",
-    "examples": [
-     1768,
-     1775
-    ]
-   },
    {
     "sig": "aren\">)</span> || ‸<img_src=\"bar\"_alt=\"f => <img_src=\"bar\"_alt=\"fo",
     "examples": [
@@ -919,18 +797,6 @@
     "sig": "</span></span> || ​<span_data-type=\"emoj => <span_data-type=\"emoji",
     "examples": [
      211
-    ]
-   },
-   {
-    "sig": "/></span></th> || not_found_render_funct => </tr></thead></table>",
-    "examples": [
-     840
-    ]
-   },
-   {
-    "sig": "<tr><th>_</th> || not_found_render_funct => <th>_</th><th>_</th></",
-    "examples": [
-     875
     ]
    },
    {
@@ -946,27 +812,9 @@
     ]
    },
    {
-    "sig": "er=\"2\"><code>f || _</code></pre></div> => ‸_</code></pre></div>",
-    "examples": [
-     1780
-    ]
-   },
-   {
     "sig": "_marker\"><code || >_</code></pre><pre_cl => _class=\"language-‸\"><w",
     "examples": [
      1784
-    ]
-   },
-   {
-    "sig": "><code>foo_``` || _</code></pre><span_da => ‸_</code></pre><span_d",
-    "examples": [
-     1789
-    ]
-   },
-   {
-    "sig": "><code>bar_baz || _</code></pre><span_da => ‸_</code></pre><span_d",
-    "examples": [
-     1805
     ]
    },
    {
@@ -993,24 +841,6 @@
     "got": "</span><span class=\"vditor-ir__marker\">:smile:</span></span><span data-type=\"emoji\" class=\"vditor-ir__node\"><span data-render=\"2\">😄</span><span class=\"vditor-ir__marker\">:smile:</span></span></p>"
    },
    {
-    "example": 840,
-    "file": "m2p_test.go",
-    "at": 717,
-    "sig": "/></span></th> || not_found_render_funct => </tr></thead></table>",
-    "markdown": "|![foo](assets/bar-20211228205701-btntjdp.png \"abc\"){: style=\"width: 525px;\"}|\n| ---------------|",
-    "want": "ets/bar-20211228205701-btntjdp.png\" alt=\"foo\" /></span></th>not found render function for node [type=NodeKramdownSpanIAL, Tokens={: style=\"width: 525px;\"}]not found render function for node [type=Node",
-    "got": "ets/bar-20211228205701-btntjdp.png\" alt=\"foo\" /></span></th></tr></thead></table>"
-   },
-   {
-    "example": 875,
-    "file": "m2p_test.go",
-    "at": 319,
-    "sig": "<tr><th>_</th> || not_found_render_funct => <th>_</th><th>_</th></",
-    "markdown": "|{: colspan=\"1\" rowspan=\"3\"}col1‸<br /> |col2|col3|\n|{: class=\"fn__none\"}|||\n|{: class=\"fn__none\"}|||\n| ----------| ------| ------|\n{: id=\"20220216000010-g61t0xu\" updated=\"20220216000039\" colgroup=\"||\"}",
-    "want": "table data-block=\"0\" data-type=\"table\"><thead><tr><th> </th>not found render function for node [type=NodeKramdownSpanIAL, Tokens={: class=\"fn__none\"}]not found render function for node [type=NodeKramd",
-    "got": "table data-block=\"0\" data-type=\"table\"><thead><tr><th> </th><th> </th><th> </th></tr></thead><tbody><tr><td>{: id=&quot;20220216000010-g61t0xu&quot; updated=&quot;20220216000039&quot; colgroup=&quot;<"
-   },
-   {
     "example": 1006,
     "file": "mindmap_test.go",
     "at": 301,
@@ -1027,15 +857,6 @@
     "markdown": "```mindmap\n* foo\n  * bar\n  * baz\n```",
     "want": "arker--pre vditor-ir__marker\"><code class=\"language-mindmap\" data-code=\"%7B%22name%22:%20%22foo%22,%20%22children%22:%20%5B%7B%22name%22:%20%22bar%22%7D,%20%7B%22name%22:%20%22baz%22%7D%5D%7D\">* foo\n ",
     "got": "arker--pre vditor-ir__marker\"><code class=\"language-mindmap\">* foo\n  * bar\n  * baz\n</code></pre><pre class=\"vditor-ir__preview\" data-render=\"2\"><code class=\"language-mindmap\">* foo\n  * bar\n  * baz\n</c"
-   },
-   {
-    "example": 1768,
-    "file": "spin_sv_test.go",
-    "at": 502,
-    "sig": "\"2\"><code>bar_ || _</code></pre><span_da => ‸_</code></pre><span_d",
-    "markdown": "> 1. foo\n> 2. ```\n>    bar\n>    ‸\n>    ```",
-    "want": "e><pre class=\"vditor-ir__preview\" data-render=\"2\"><code>bar\n\n</code></pre><span data-type=\"code-block-close-marker\">```</span></div></li></ol></blockquote>",
-    "got": "e><pre class=\"vditor-ir__preview\" data-render=\"2\"><code>bar\n‸\n</code></pre><span data-type=\"code-block-close-marker\">```</span></div></li></ol></blockquote>"
    },
    {
     "example": 1770,
@@ -1056,24 +877,6 @@
     "got": " class=\"vditor-ir__marker vditor-ir__marker--paren\">)</span><img src=\"bar\" alt=\"foo\" /></span>‸</p>"
    },
    {
-    "example": 1775,
-    "file": "spin_sv_test.go",
-    "at": 423,
-    "sig": "\"2\"><code>bar_ || _</code></pre><span_da => ‸_</code></pre><span_d",
-    "markdown": "> foo\n> \n> ```\n> bar\n> ‸\n> ```",
-    "want": "e><pre class=\"vditor-ir__preview\" data-render=\"2\"><code>bar\n\n</code></pre><span data-type=\"code-block-close-marker\">```</span></div></blockquote>",
-    "got": "e><pre class=\"vditor-ir__preview\" data-render=\"2\"><code>bar\n‸\n</code></pre><span data-type=\"code-block-close-marker\">```</span></div></blockquote>"
-   },
-   {
-    "example": 1780,
-    "file": "spin_sv_test.go",
-    "at": 222,
-    "sig": "er=\"2\"><code>f || _</code></pre></div> => ‸_</code></pre></div>",
-    "markdown": "    f‸",
-    "want": "/pre><pre class=\"vditor-ir__preview\" data-render=\"2\"><code>f\n</code></pre></div>",
-    "got": "/pre><pre class=\"vditor-ir__preview\" data-render=\"2\"><code>f‸\n</code></pre></div>"
-   },
-   {
     "example": 1784,
     "file": "spin_sv_test.go",
     "at": 370,
@@ -1081,24 +884,6 @@
     "markdown": "* foo\n  ```‸",
     "want": "><pre class=\"vditor-ir__marker--pre vditor-ir__marker\"><code>\n</code></pre><pre class=\"vditor-ir__preview\" data-render=\"2\"><code></code></pre><span data-type=\"code-block-close-marker\">```</span></div>",
     "got": "><pre class=\"vditor-ir__marker--pre vditor-ir__marker\"><code class=\"language-‸\"><wbr>\n</code></pre><pre class=\"vditor-ir__preview\" data-render=\"2\"><code class=\"language-‸\"></code></pre><span data-type"
-   },
-   {
-    "example": 1789,
-    "file": "spin_sv_test.go",
-    "at": 377,
-    "sig": "><code>foo_``` || _</code></pre><span_da => ‸_</code></pre><span_d",
-    "markdown": "```\nfoo\n```‸",
-    "want": "pre class=\"vditor-ir__preview\" data-render=\"2\"><code>foo\n```\n</code></pre><span data-type=\"code-block-close-marker\">```</span></div>",
-    "got": "pre class=\"vditor-ir__preview\" data-render=\"2\"><code>foo\n```‸\n</code></pre><span data-type=\"code-block-close-marker\">```</span></div>"
-   },
-   {
-    "example": 1805,
-    "file": "spin_sv_test.go",
-    "at": 453,
-    "sig": "><code>bar_baz || _</code></pre><span_da => ‸_</code></pre><span_d",
-    "markdown": "* foo\n  ```\n  bar\n  baz‸\n  ```\n",
-    "want": "pre class=\"vditor-ir__preview\" data-render=\"2\"><code>bar\nbaz\n</code></pre><span data-type=\"code-block-close-marker\">```</span></div></li></ul>",
-    "got": "pre class=\"vditor-ir__preview\" data-render=\"2\"><code>bar\nbaz‸\n</code></pre><span data-type=\"code-block-close-marker\">```</span></div></li></ul>"
    },
    {
     "example": 2190,

@@ -581,7 +581,7 @@ impl<'a> VditorRenderer<'a> {
             }
             "NodeFootnotesDef" => self.render_footnotes_def(node, ancestors),
             "NodeFootnotesRef" => self.render_footnotes_ref(node, previous),
-            _ => Status::Continue,
+            _ => self.render_default(node),
         }
     }
 
@@ -678,7 +678,7 @@ impl<'a> VditorRenderer<'a> {
                 self.write_str("</ol></div>");
                 Status::Continue
             }
-            _ => Status::Continue,
+            _ => self.render_default(node),
         }
     }
 
@@ -763,6 +763,17 @@ impl<'a> VditorRenderer<'a> {
     }
 
     // ---------- 各节点 ----------
+
+    /// 对应 renderDefault：没登记渲染函数的节点把这句话原样写进输出，进、出各一次。
+    fn render_default(&mut self, node: &Value) -> Status {
+        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        if super::registered::is_registered(super::registered::WYSIWYG, node_type) {
+            return Status::Continue;
+        }
+        let tokens = data_bytes(node);
+        self.write_str(&super::registered::not_found(node_type, &tokens));
+        Status::Continue
+    }
 
     fn render_paragraph(&mut self, ancestors: &[&Value], entering: bool) -> Status {
         if ancestors.len() >= 2 {
@@ -1168,7 +1179,11 @@ impl<'a> VditorRenderer<'a> {
             } else {
                 self.tag("code", &attrs, false);
             }
-            let escaped = html::escape_html(&tokens);
+            // 预览段要把插入符删掉，源码段保留
+            let mut buffer = [0u8; 4];
+            let caret_bytes = CARET.encode_utf8(&mut buffer).as_bytes().to_vec();
+            let preview = replace_all_bytes(&tokens, &caret_bytes, b"");
+            let escaped = html::escape_html(&preview);
             self.write(&escaped);
             if pre_div {
                 self.write_str("</div></pre>");

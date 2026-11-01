@@ -293,15 +293,16 @@ impl<'a> HtmlRenderer<'a> {
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
                 let mut attrs: Vec<(&str, String)> = Vec::new();
-                let style = match align {
-                    1 => Some("text-align: left;"),
-                    2 => Some("text-align: center;"),
-                    3 => Some("text-align: right;"),
-                    _ => None,
-                };
-                if let Some(style) = style {
+                // 对应 renderTableCell：单元格属性里只取 style 这一项，
+                // 再把对齐合进去（已有 text-align 声明就不再追加）。
+                if let Some(style) = node
+                    .get("Properties")
+                    .and_then(|props| props.get("style"))
+                    .and_then(Value::as_str)
+                {
                     attrs.push(("style", style.to_string()));
                 }
+                append_table_cell_align_style(align, &mut attrs);
                 self.tag(tag, &attrs, false);
                 Status::Continue
             }
@@ -368,7 +369,7 @@ impl<'a> HtmlRenderer<'a> {
                 }
             }
             "NodeFootnotesRef" => self.render_footnotes_ref(node),
-            _ => Status::Continue,
+            _ => self.render_default(node),
         }
     }
 
@@ -448,11 +449,25 @@ impl<'a> HtmlRenderer<'a> {
                 self.newline();
                 Status::Continue
             }
-            _ => Status::Continue,
+            _ => self.render_default(node),
         }
     }
 
     // ---------- 各节点 ----------
+
+    /// 对应 renderDefault：没有登记渲染函数的节点，Lute 会把这句话原样写进输出。
+    ///
+    /// 进、出各写一次，所以同一个节点会出现两遍——这是 Lute 的实际行为。
+    /// 登记过但内部是空实现的类型仍然什么都不写。
+    fn render_default(&mut self, node: &Value) -> Status {
+        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        if super::registered::is_registered(super::registered::HTML, node_type) {
+            return Status::Continue;
+        }
+        let tokens = data_bytes(node);
+        self.write_str(&super::registered::not_found(node_type, &tokens));
+        Status::Continue
+    }
 
     /// 对应 renderFootnotesRef：序号是定义在全文里的位置（1 基），不是引用出现的次序。
     fn render_footnotes_ref(&mut self, node: &Value) -> Status {
@@ -859,6 +874,39 @@ impl<'a> super::render_base::Renderer for HtmlRenderer<'a> {
 }
 
 // ---------- 辅助 ----------
+
+/// 对应 appendTableCellAlignStyle：把对齐合进已有 style，
+/// 已有 text-align 声明时不再追加。
+fn append_table_cell_align_style(align: i64, attrs: &mut Vec<(&'static str, String)>) {
+    let value = match align {
+        1 => "left",
+        2 => "center",
+        3 => "right",
+        _ => return,
+    };
+    for attr in attrs.iter_mut() {
+        if attr.0 != "style" {
+            continue;
+        }
+        for declaration in attr.1.split(';') {
+            if let Some((property, _)) = declaration.split_once(':') {
+                if property.trim().eq_ignore_ascii_case("text-align") {
+                    return;
+                }
+            }
+        }
+        let mut style = attr.1.trim().to_string();
+        if !style.is_empty() && !style.ends_with(';') {
+            style.push(';');
+        }
+        if !style.is_empty() {
+            style.push(' ');
+        }
+        attr.1 = format!("{style}text-align: {value};");
+        return;
+    }
+    attrs.push(("style", format!("text-align: {value};")));
+}
 
 /// 对应 renderListStyle 里取 data-style 的那段。
 fn list_style(node: &Value, typ: u64) -> Option<String> {
