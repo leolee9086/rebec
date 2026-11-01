@@ -222,7 +222,9 @@ fn add_class_to_top_level(fragment: &str, class: &str) -> String {
     let mut out = String::with_capacity(fragment.len() + class.len() * 2);
     let bytes = fragment.as_bytes();
     let mut index = 0usize;
-    let mut depth = 0usize;
+    // 已打开的标签名。用它判“当前是不是顶层”，也用来丢配对不上的结束标签：
+    // Go 那边是真正的 HTML 解析，孤立的 `</code>` 会被当成多余结束标签丢掉。
+    let mut open: Vec<String> = Vec::new();
     while index < bytes.len() {
         if bytes[index] != b'<' {
             let start = index;
@@ -240,24 +242,47 @@ fn add_class_to_top_level(fragment: &str, class: &str) -> String {
         let is_end = tag_text.starts_with("</");
         let is_self_closing = tag_text.ends_with("/>");
         if is_end {
-            depth = depth.saturating_sub(1);
-            out.push_str(tag_text);
-        } else if depth == 0 {
-            out.push_str(&patch_start_tag(tag_text, class));
-            if !is_self_closing {
-                depth += 1;
+            if open.last().map(String::as_str) == Some(tag_name(tag_text)) {
+                open.pop();
+                out.push_str(tag_text);
             }
+            // 配对不上的结束标签直接丢掉，和 HTML 解析器的行为一致
         } else {
-            out.push_str(tag_text);
-            if !is_self_closing {
-                depth += 1;
+            if open.is_empty() {
+                out.push_str(&patch_start_tag(tag_text, class));
+            } else {
+                out.push_str(tag_text);
+            }
+            if !is_self_closing && !is_void_tag(tag_text) {
+                open.push(tag_name(tag_text).to_string());
             }
         }
         index = close + 1;
     }
-    // Go 那边是解析成 DOM 再序列化，它的序列化器把空元素写成 `<br/>`（没有空格）。
-    // 我们的片段里会出现空元素的只有 br / img，所以这一步能对上。
+    // Go 那边是解析成 DOM 再序列化，序列化时有两处规范化：
+    // 1. 空元素写成 `<br/>`（无空格），我们的片段里只有 br / img 受影响；
+    // 2. 文本内容会先解实体再重新转义，而 Go 的打印器把引号写成 `&#34;`、
+    //    单引号写成 `&#39;`（stdlib 那张表），所以 `&quot;` 会变成 `&#34;`。
     out.replace(" />", "/>")
+        .replace("&quot;", "&#34;")
+}
+
+/// 取一个标签的标签名，结束标签会先去掉 `/`。
+fn tag_name(tag: &str) -> &str {
+    let inner = tag.strip_prefix("</").or_else(|| tag.strip_prefix('<')).unwrap_or("");
+    let end = inner
+        .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .unwrap_or(inner.len());
+    &inner[..end]
+}
+
+/// 空元素不需要配对，也不会把后面的内容推进更深一层的层级。
+fn is_void_tag(tag: &str) -> bool {
+    matches!(
+        tag_name(tag).to_ascii_lowercase().as_str(),
+        "br" | "img" | "wbr" | "hr" | "input" | "meta" | "link" | "area" | "base" | "col"
+            | "embed" | "source" | "track"
+    )
 }
 
 /// 给一个开始标签加入 class：已有就追加，没有就插在标签名后面。
