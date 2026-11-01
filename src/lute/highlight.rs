@@ -120,12 +120,6 @@ fn format(tokens: &[(TokenType, String)]) -> String {
     if line_open {
         close_line(&mut out);
     }
-    // 空代码块也要有一行，chroma 会在末尾补换行
-    if out.is_empty() {
-        open_line(&mut out);
-        out.push('\n');
-        close_line(&mut out);
-    }
     out
 }
 
@@ -133,15 +127,11 @@ fn format(tokens: &[(TokenType, String)]) -> String {
 ///
 /// 调用方要自己保证：语言不在 NoHighlight 列表里、且开了 CodeSyntaxHighlight。
 pub fn highlight(code: &str, language: &str) -> Highlighted {
-    // chroma 的 Tokenise 会先 EnsureNL：末尾没换行就补一个
-    let mut source = code.to_string();
-    if !source.ends_with('\n') {
-        source.push('\n');
-    }
-
+    // 不要自作主张补末尾换行：Lute 的代码块 tokens 本身就带换行，
+    // 真正的空代码块就该输出空内容（`<code></code>`），补了会多出一行。
     let (resolved, tokens) = match lexer_for(language) {
-        Some(lexer) => (lexer.first_alias().to_string(), lexer.tokenise(&source)),
-        None => (language.to_string(), FallbackLexer.tokenise(&source)),
+        Some(lexer) => (lexer.first_alias().to_string(), lexer.tokenise(code)),
+        None => (language.to_string(), FallbackLexer.tokenise(code)),
     };
 
     Highlighted {

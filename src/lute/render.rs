@@ -133,7 +133,7 @@ impl<'a> HtmlRenderer<'a> {
                 self.newline();
                 Status::Continue
             }
-            "NodeBlockquote" => self.render_blockquote(true),
+            "NodeBlockquote" => self.render_blockquote(node, true),
             "NodeBlockquoteMarker" => Status::Continue,
             "NodeList" => self.render_list(node, true),
             "NodeListItem" => self.render_list_item(node, true),
@@ -271,7 +271,9 @@ impl<'a> HtmlRenderer<'a> {
             "NodeTaskListItemMarker" => self.render_task_list_item_marker(node),
             // 表格：table / thead / tbody / tr / th / td 各管一层
             "NodeTable" => {
-                self.tag("table", &[], false);
+                // 表格的块级 IAL 直接摊成属性
+                let attrs = properties_attrs(node);
+                self.tag_owned("table", &attrs, false);
                 self.newline();
                 Status::Continue
             }
@@ -341,7 +343,11 @@ impl<'a> HtmlRenderer<'a> {
             // 数学块：div.language-math，收口由 CloseMarker 负责
             "NodeMathBlock" => {
                 self.newline();
-                self.tag("div", &[("class", "language-math".to_string())], false);
+                // class 在前，块级 IAL 的属性跟在后面
+                let mut attrs: Vec<(String, String)> =
+                    vec![("class".to_string(), "language-math".to_string())];
+                attrs.extend(properties_attrs(node));
+                self.tag_owned("div", &attrs, false);
                 Status::Continue
             }
             "NodeMathBlockOpenMarker" => Status::Continue,
@@ -385,7 +391,7 @@ impl<'a> HtmlRenderer<'a> {
         match node_type {
             "NodeParagraph" => self.render_paragraph(node, ancestors, false),
             "NodeHeading" => self.render_heading(node, false),
-            "NodeBlockquote" => self.render_blockquote(false),
+            "NodeBlockquote" => self.render_blockquote(node, false),
             "NodeList" => self.render_list(node, false),
             "NodeListItem" => self.render_list_item(node, false),
             "NodeLink" => self.render_link(node, false),
@@ -564,10 +570,11 @@ impl<'a> HtmlRenderer<'a> {
     }
 
     /// 对应 renderBlockquote。
-    fn render_blockquote(&mut self, entering: bool) -> Status {
+    fn render_blockquote(&mut self, node: &Value, entering: bool) -> Status {
         if entering {
             self.newline();
-            self.tag("blockquote", &[], false);
+            let attrs = properties_attrs(node);
+            self.tag_owned("blockquote", &attrs, false);
             self.newline();
         } else {
             self.newline();
@@ -592,10 +599,10 @@ impl<'a> HtmlRenderer<'a> {
         let tag = if is_ordered { "ol" } else { "ul" };
         if entering {
             self.newline();
-            let mut attrs: Vec<(&str, String)> = Vec::new();
+            let mut attrs: Vec<(String, String)> = Vec::new();
             if self.options.render_list_style {
                 if let Some(style) = list_style(node, typ) {
-                    attrs.push(("data-style", style));
+                    attrs.push(("data-style".to_string(), style));
                 }
             }
             if is_ordered {
@@ -604,10 +611,11 @@ impl<'a> HtmlRenderer<'a> {
                     .and_then(Value::as_i64)
                     .unwrap_or(0);
                 if bullet_char == 0 && start != 1 {
-                    attrs.push(("start", start.to_string()));
+                    attrs.push(("start".to_string(), start.to_string()));
                 }
             }
-            self.tag(tag, &attrs, false);
+            attrs.extend(properties_attrs(node));
+            self.tag_owned(tag, &attrs, false);
             self.newline();
         } else {
             self.newline();
@@ -819,7 +827,9 @@ impl<'a> HtmlRenderer<'a> {
             if self.options.code_syntax_highlight && !pre_div {
                 let code = String::from_utf8_lossy(&tokens).into_owned();
                 let highlighted = super::highlight::highlight(&code, &language);
-                self.tag("pre", &[], false);
+                // 高亮路径下 <pre> 也要带上块级 IAL
+                let pre_attrs = properties_attrs(node);
+                self.tag_owned("pre", &pre_attrs, false);
                 if highlighted.language.is_empty() {
                     self.write_str("<code class=\"highlight-chroma\">");
                 } else {
@@ -833,11 +843,21 @@ impl<'a> HtmlRenderer<'a> {
             }
             // Lute 在进入这段之前就写了 <pre>（preDiv 时不写）
             if !pre_div {
-                self.tag("pre", &[], false);
+                let pre_attrs = properties_attrs(node);
+                self.tag_owned("pre", &pre_attrs, false);
             }
             if !info.is_empty() {
                 if pre_div {
-                    self.write_str(&format!("<div class=\"language-{language}\">"));
+                    // 脑图要把 ECharts 树图 JSON 写进 data-code
+                    if language == "mindmap" {
+                        let code = String::from_utf8_lossy(&tokens).into_owned();
+                        let data_code = super::mindmap::echarts_mindmap(&code);
+                        self.write_str(&format!(
+                            "<div data-code=\"{data_code}\" class=\"language-mindmap\">"
+                        ));
+                    } else {
+                        self.write_str(&format!("<div class=\"language-{language}\">"));
+                    }
                 } else {
                     self.write_str(&format!("<code class=\"language-{language}\">"));
                 }
