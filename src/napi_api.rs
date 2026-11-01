@@ -59,9 +59,33 @@ pub fn session_from_log(bytes: Buffer) -> napi::Result<String> {
     serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
 }
 
+/// 从字节偏移续读一批会话事件（索引这类"只要窗口"的消费者用）。
+///
+/// 返回 JSON 文本 { header, events, nextOffset, done, torn }：
+/// header 只在 fromOffset = 0 时给出；events 是原始事件 JSON 数组；
+/// nextOffset 是下次续读的字节偏移（帧边界）；torn 表示文件尾有不完整的 append。
+/// 每次只保留窗口内的事件，进程内存与会话总长度无关。
+#[napi]
+pub fn session_scan_log(path: String, from_offset: Option<f64>, limit: Option<u32>) -> napi::Result<String> {
+    let offset = from_offset.unwrap_or(0.0);
+    if offset < 0.0 || offset.fract() != 0.0 {
+        return Err(napi::Error::from_reason(format!("fromOffset 必须是非负整数，收到 {offset}")));
+    }
+    let window = session::scan(&path, offset as u64, limit.unwrap_or(2000).max(1) as usize)
+        .map_err(napi::Error::from_reason)?;
+    let value = serde_json::json!({
+        "header": window.header,
+        "events": window.events,
+        "nextOffset": window.next_offset,
+        "done": window.done,
+        "torn": window.torn,
+    });
+    serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
 /// 规范 JSONL 文本（未压缩，DSH 导出用的交换格式）→ 会话 JSON 文本。
 ///
-/// 与 `session_from_log` 只差输入形态：那边吃多帧 zstd，这边吃 headless 的纯文本。
+/// 与 session_from_log 只差输入形态：那边吃多帧 zstd，这边吃 headless 的纯文本。
 /// 解析、序列化出口完全一致，所以两条输入必须产出一致的会话 JSON。
 #[napi]
 pub fn session_from_jsonl(text: String) -> napi::Result<String> {

@@ -38,8 +38,8 @@ pub struct SvRenderer<'a> {
     writer: Writer,
     /// 任务列表标记会把下面那个文本节点的前导空格吃掉，用个标记传过去。
     strip_next_text_leading_space: bool,
-    /// 图片的链接引用形式要把括号/目标/标题这些孩子跳过（Go 里是直接 Unlink）。
-    skip_link_ref_image_children: bool,
+    /// 图片的链接引用形式里，下一个 NodeLinkTitle 要不要跳过。
+    skip_link_ref_image_title: bool,
     /// 全量脚注定义（文档顺序），用于把引用关联回定义。
     footnote_index: Vec<Value>,
     /// 脚注定义里的围栏代码块收尾标记：缩进要写进 marker span 里面。
@@ -54,7 +54,7 @@ impl<'a> SvRenderer<'a> {
             last_out: String::new(),
             writer: Writer::new(),
             strip_next_text_leading_space: false,
-            skip_link_ref_image_children: false,
+            skip_link_ref_image_title: false,
             footnote_index: Vec::new(),
             footnote_padding_inside_marker: false,
         }
@@ -375,12 +375,9 @@ impl<'a> SvRenderer<'a> {
             return Status::Continue;
         };
 
-        // 图片的链接引用形式：Go 里直接把括号/目标/空格/标题这些孩子 Unlink 掉，
-        // 这里改写个标记，渲染这些孩子时跳过。
-        if node_type == "NodeImage" {
-            let link_type = node.get("LinkType").and_then(Value::as_u64).unwrap_or(0);
-            self.skip_link_ref_image_children = link_type == 3;
-        }
+        // 图片的链接引用形式：Go 会把括号、目标这些孩子 Unlink 掉。
+        // 但**标题要另看**：只有存在 NodeLinkSpace 兄弟时才会连标题一起 Unlink，
+        // 没有空格（比如折叠式引用 `![foo *bar*]`）时标题照样渲染。
         let in_link_ref_image = matches!(
             node_type,
             "NodeOpenParen" | "NodeCloseParen" | "NodeLinkDest" | "NodeLinkSpace" | "NodeLinkTitle"
@@ -389,7 +386,27 @@ impl<'a> SvRenderer<'a> {
                 && parent.get("LinkType").and_then(Value::as_u64).unwrap_or(0) == 3
         });
         if in_link_ref_image {
-            return Status::Continue;
+            let skip = match node_type {
+                "NodeLinkTitle" => std::mem::take(&mut self.skip_link_ref_image_title),
+                "NodeLinkSpace" => {
+                    let has_title = ancestors
+                        .last()
+                        .and_then(|parent| parent.get("Children"))
+                        .and_then(Value::as_array)
+                        .map(|children| {
+                            children.iter().any(|child| {
+                                child.get("Type").and_then(Value::as_str) == Some("NodeLinkTitle")
+                            })
+                        })
+                        .unwrap_or(false);
+                    self.skip_link_ref_image_title = has_title;
+                    true
+                }
+                _ => true,
+            };
+            if skip {
+                return Status::Continue;
+            }
         }
 
         match node_type {
