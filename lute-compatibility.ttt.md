@@ -54,18 +54,42 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | md2html  | 2049   | 2194   | 3    |
 | vditor   | 2098   | 2197   | 0    |
 | ir       | 2126   | 2197   | 0    |
-| sv       | 0      | 3      | 2194 |
+| sv       | 0      | 2174   | 23   |
 
 **vditor（Md2VditorDOM）与 ir（Md2VditorIRDOM）在 2197 条 Lute 测试语料上已经全部逐字节一致。**
 
-### SV 渲染器：骨架已上，基线 3/2197
+### SV 渲染器：主体已上，2174/2197
 
-已落盘 `src/lute/vditor_sv.rs` 和 `examples/sv_cases.rs`，SV 现在也进同一套 2197 条判据。
-骨架包含：输出缓冲栈、幂等的 `Newline()`（靠 `last_out`）、
-`renderClass` 的等价实现（只扫顶层元素开始标签追加 class）。
-已实现的节点：段落、文本、强调/加粗/删除线/标记/上下标的标记符与包装、
-行内代码、代码块、数学块/ YAML 内容、分割线。其余节点走 `render_default`
-输出 `not found render function`，所以“还剩多少没接”在差分里是直接可数的。
+`src/lute/vditor_sv.rs` 已写完主体，`examples/sv_cases.rs` 接入同一套 2197 条判据。
+
+踩到的三个大坑（都已修正）：
+
+1. **`renderClass` 加 class 是追加到标签末尾**，不是紧跟标签名。
+   Go 的 `domSetAttrValue` 是往属性表末尾 append，序列化时自然在最后。
+2. **`renderClass` 会重新序列化**，而 Go 的序列化器把空元素写成 `<br/>`（无空格）。
+   所以过一个 `renderClass` 的片段里，`<br />` 会变成 `<br/>`。
+3. **`Md2VditorSVDOM` 最后会把整段的插入符 `‸` 换成 `<wbr>`**（`vditor_sv.go` 第 64 行）。
+   这是在入口方法里做的，不在渲染器里。
+
+### 一个大坑：`escape_html` 千万别改成数字实体
+
+Lute 的 html 包里有**两个**转义函数，名字很像：
+
+- `EscapeHTML`（`escape_encode.go`）：引号是 `&quot;`，**渲染器用的就是这个**
+- `EscapeString`（`escape.go`）：引号是 `&#34;`，完全另一条路径
+
+我误把后者那张表当成前者，改完四套判据全线退步一千多条
+（md2html 2194→2078、vditor 2197→1121、ir 2197→1118、sv 2174→1110），已回滚。
+
+### SV 剩下 23 条的分类
+
+- `&#34;` vs `&quot;`（约 10 条）：**和上面那个坑同源**，但这些地方确实是 `&#34;`。
+  说明这些位置走的不是 `EscapeHTML`，到底是什么路径还没定位。
+  已确认输入都带引号（例：`*<span data-type="strong">11*<wbr></span>`）。
+- `\=` vs `=`（5 条）：需要 `escapeSetextHeadingMarkersInListParagraph`
+  （`render/setext.go`），它会给列表段落里看起来像 setext 标记的文本插反斜杠。
+- 行内数学写了个多余的 `</code>`（3 条）、列表 marker 里 padding 的位置（3 条）、
+  其余零散。
 
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
