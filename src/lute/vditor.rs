@@ -13,8 +13,8 @@ use super::render_base::{
     base64_decode, child_tokens, child_tokens_opt, collect_footnotes_defs, collect_heading_ids,
     collect_link_ref_defs, data_bytes, data_string, deep_child_tokens_opt, find_footnotes_def,
     first_child_tokens, first_link_dest, fold_key, heading_id_tokens, is_task_list_item, link_path,
-    list_marker, no_highlight, node_text, previous_text, replace_all_bytes, sub_str, tag_src_path,
-    trim_space, Renderer, Status, Writer,
+    list_marker, no_highlight, node_text, previous_text, properties_attrs, replace_all_bytes,
+    sub_str, tag_src_path, trim_space, Renderer, Status, Writer,
 };
 
 /// 插入符，对应 editor.Caret。
@@ -114,6 +114,11 @@ impl<'a> VditorRenderer<'a> {
         self.writer.tag(name, attrs, self_closing);
     }
 
+    /// 属性名是运行时字符串的版本（块级 IAL 的键来自文档）。
+    fn tag_owned(&mut self, name: &str, attrs: &[(String, String)], self_closing: bool) {
+        self.writer.tag_owned(name, attrs, self_closing);
+    }
+
     // ---------- 遍历 ----------
 
     fn walk(
@@ -138,7 +143,7 @@ impl<'a> VditorRenderer<'a> {
         };
         match node_type {
             "NodeDocument" => Status::Continue,
-            "NodeParagraph" => self.render_paragraph(ancestors, true),
+            "NodeParagraph" => self.render_paragraph(node, ancestors, true),
             "NodeText" => self.render_text(node),
             "NodeHeading" => self.render_heading(node, true),
             "NodeHeadingC8hMarker" | "NodeHeadingID" => Status::Continue,
@@ -590,7 +595,7 @@ impl<'a> VditorRenderer<'a> {
             return Status::Continue;
         };
         match node_type {
-            "NodeParagraph" => self.render_paragraph(ancestors, false),
+            "NodeParagraph" => self.render_paragraph(node, ancestors, false),
             "NodeHeading" => self.render_heading(node, false),
             "NodeBlockquote" => {
                 if self.writer.disable_tags == 0 {
@@ -775,7 +780,7 @@ impl<'a> VditorRenderer<'a> {
         Status::Continue
     }
 
-    fn render_paragraph(&mut self, ancestors: &[&Value], entering: bool) -> Status {
+    fn render_paragraph(&mut self, node: &Value, ancestors: &[&Value], entering: bool) -> Status {
         if ancestors.len() >= 2 {
             let grandparent = ancestors[ancestors.len() - 2];
             if grandparent.get("Type").and_then(Value::as_str) == Some("NodeList") {
@@ -790,7 +795,11 @@ impl<'a> VditorRenderer<'a> {
             }
         }
         if entering {
-            self.tag("p", &[("data-block", "0".to_string())], false);
+            // data-block 在前，块级 IAL 的属性跟在后面
+            let mut attrs: Vec<(String, String)> =
+                vec![("data-block".to_string(), "0".to_string())];
+            attrs.extend(properties_attrs(node));
+            self.tag_owned("p", &attrs, false);
         } else {
             self.tag("/p", &[], false);
         }
@@ -1134,6 +1143,17 @@ impl<'a> VditorRenderer<'a> {
             .unwrap_or("")
             .to_string();
         let info = String::from_utf8_lossy(&base64_decode(&info)).into_owned();
+        // Lute 先把 CodeBlockInfo 里的插入符删掉再取语言，
+        // 所以 ```‸ 这种情况语言是空的，而且 caretInInfo 会抑制 display:none。
+        let mut caret_bytes_buffer = [0u8; 4];
+        let caret_bytes = CARET.encode_utf8(&mut caret_bytes_buffer).as_bytes().to_vec();
+        let caret_in_info = info.contains(CARET);
+        let info = if caret_in_info {
+            String::from_utf8_lossy(&replace_all_bytes(info.as_bytes(), &caret_bytes, b""))
+                .into_owned()
+        } else {
+            info
+        };
         let language = info.split(' ').next().unwrap_or("").to_string();
         let mut attrs: Vec<(&str, String)> = Vec::new();
         if !language.is_empty() {
@@ -1148,7 +1168,7 @@ impl<'a> VditorRenderer<'a> {
         let has_caret = String::from_utf8_lossy(&tokens).contains(CARET);
         let mut pre_attrs: Vec<(&str, String)> =
             vec![("class", "vditor-wysiwyg__pre".to_string())];
-        if !has_caret && self.options.vditor_code_block_preview {
+        if !has_caret && !caret_in_info && self.options.vditor_code_block_preview {
             pre_attrs.push(("style", "display: none".to_string()));
         }
         self.tag("pre", &pre_attrs, false);

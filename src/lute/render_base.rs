@@ -90,6 +90,31 @@ impl Writer {
         self.write_str(&text);
     }
 
+    /// 同 tag，但属性名是运行时字符串。
+    ///
+    /// 块级 IAL 的键来自文档（`id`、`style`、`type`……），没法写成静态字面量，
+    /// 所以单独开一个接收 `(String, String)` 的版本。
+    pub fn tag_owned(&mut self, name: &str, attrs: &[(String, String)], self_closing: bool) {
+        if self.disable_tags > 0 {
+            return;
+        }
+        let mut text = String::with_capacity(name.len() + 16);
+        text.push('<');
+        text.push_str(name);
+        for (key, value) in attrs {
+            text.push(' ');
+            text.push_str(key);
+            text.push_str("=\"");
+            text.push_str(value);
+            text.push('"');
+        }
+        if self_closing {
+            text.push_str(" /");
+        }
+        text.push('>');
+        self.write_str(&text);
+    }
+
     /// 输出 span.vditor-ir__marker[.extra_class] + 内容 + /span。
     pub fn marker_span(&mut self, extra_class: &str, content: &str) {
         if self.disable_tags > 0 {
@@ -172,6 +197,21 @@ pub fn first_child_tokens(node: &Value) -> Vec<u8> {
         .and_then(|items| items.first())
         .map(data_bytes)
         .unwrap_or_default()
+}
+
+/// 把节点的 Properties 摊成属性对，对应 Lute 里 `append(attrs, node.KramdownIAL...)`。
+///
+/// 注意两者不是一回事：Lute 的 `KramdownIAL` 是保持文档顺序的 `[][]string`，
+/// rebec 这边存的是 serde_json 的 Map（没开 preserve_order，所以按键名排序）。
+/// 常见 IAL（`id` 在前、其余一个）两种顺序一样，只有键顺序特别的 IAL 才会差。
+pub fn properties_attrs(node: &Value) -> Vec<(String, String)> {
+    let Some(props) = node.get("Properties").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    props
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap_or("").to_string()))
+        .collect()
 }
 
 /// 对应 Lute 的 ChildByType：**只找直接子节点**。

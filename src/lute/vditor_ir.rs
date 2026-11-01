@@ -1585,6 +1585,16 @@ impl<'a> IrRenderer<'a> {
             .map(|text| base64_decode(text))
             .unwrap_or_default();
         let info = String::from_utf8_lossy(&info).into_owned();
+        // Lute 先把 CodeBlockInfo 里的插入符删掉再取语言，
+        // 所以 ```‸ 这种情况语言是空的。
+        let mut caret_buffer = [0u8; 4];
+        let caret_bytes = CARET.encode_utf8(&mut caret_buffer).as_bytes().to_vec();
+        let info = String::from_utf8_lossy(&super::render_base::replace_all_bytes(
+            info.as_bytes(),
+            &caret_bytes,
+            b"",
+        ))
+        .into_owned();
         let language = info.split(' ').next().unwrap_or("").to_string();
         let tokens = data_bytes(node);
         let code_is_empty = tokens.is_empty() || tokens == CARET.to_string().into_bytes();

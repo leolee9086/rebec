@@ -12,7 +12,7 @@ use super::options::RenderOptions;
 use super::render_base::{
     base64_decode, child_tokens, child_tokens_opt, collect_footnotes_defs, data_bytes, data_string,
     dedup_footnotes, find_footnotes_def, first_child_tokens, link_path, no_highlight, parent_is,
-    render_footnotes_tail, tag_src_path, task_list_item_checked, Status, Writer,
+    properties_attrs, render_footnotes_tail, tag_src_path, task_list_item_checked, Status, Writer,
 };
 
 /// HTML 渲染器。
@@ -92,6 +92,11 @@ impl<'a> HtmlRenderer<'a> {
         self.writer.tag(name, attrs, self_closing);
     }
 
+    /// 属性名是运行时字符串的版本（块级 IAL 的键来自文档）。
+    fn tag_owned(&mut self, name: &str, attrs: &[(String, String)], self_closing: bool) {
+        self.writer.tag_owned(name, attrs, self_closing);
+    }
+
     // ---------- 遍历 ----------
 
     fn walk(
@@ -118,7 +123,7 @@ impl<'a> HtmlRenderer<'a> {
         };
         match node_type {
             "NodeDocument" => Status::Continue,
-            "NodeParagraph" => self.render_paragraph(ancestors, true),
+            "NodeParagraph" => self.render_paragraph(node, ancestors, true),
             "NodeText" => self.render_text(node),
             "NodeHeading" => self.render_heading(node, true),
             "NodeHeadingC8hMarker" | "NodeHeadingID" => Status::Continue,
@@ -378,7 +383,7 @@ impl<'a> HtmlRenderer<'a> {
             return Status::Continue;
         };
         match node_type {
-            "NodeParagraph" => self.render_paragraph(ancestors, false),
+            "NodeParagraph" => self.render_paragraph(node, ancestors, false),
             "NodeHeading" => self.render_heading(node, false),
             "NodeBlockquote" => self.render_blockquote(false),
             "NodeList" => self.render_list(node, false),
@@ -499,7 +504,7 @@ impl<'a> HtmlRenderer<'a> {
     }
 
     /// 对应 renderParagraph。
-    fn render_paragraph(&mut self, ancestors: &[&Value], entering: bool) -> Status {
+    fn render_paragraph(&mut self, node: &Value, ancestors: &[&Value], entering: bool) -> Status {
         // List.ListItem.Paragraph 且列表紧凑时不输出 p 标签
         if ancestors.len() >= 2 {
             let grandparent = ancestors[ancestors.len() - 2];
@@ -516,7 +521,9 @@ impl<'a> HtmlRenderer<'a> {
         }
         if entering {
             self.newline();
-            self.tag("p", &[], false);
+            // 块级 IAL 直接摊成属性，对应 Tag("p", append(attrs, node.KramdownIAL...))
+            let attrs = properties_attrs(node);
+            self.tag_owned("p", &attrs, false);
         } else {
             self.tag("/p", &[], false);
             self.newline();
