@@ -54,22 +54,29 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | md2html  | 2049   | 2194   | 3    |
 | vditor   | 2098   | 2197   | 0    |
 | ir       | 2126   | 2197   | 0    |
-| sv       | 0      | 2174   | 23   |
+| sv       | 0      | 2192   | 5    |
 
 **vditor（Md2VditorDOM）与 ir（Md2VditorIRDOM）在 2197 条 Lute 测试语料上已经全部逐字节一致。**
 
-### SV 渲染器：主体已上，2174/2197
+### SV 渲染器：2192/2197
 
 `src/lute/vditor_sv.rs` 已写完主体，`examples/sv_cases.rs` 接入同一套 2197 条判据。
 
-踩到的三个大坑（都已修正）：
+**`renderClass` 是 SV 的全部难点**。Go 的做法是：把 buffer 当 HTML 片段解析 → 给每个顶层元素
+追加 class → 重新序列化。我一开始想着“不写解析器、只改就开始标签”就能对上，实测不对。
+下面三件事都是重新序列化带来的副作用：
 
-1. **`renderClass` 加 class 是追加到标签末尾**，不是紧跟标签名。
-   Go 的 `domSetAttrValue` 是往属性表末尾 append，序列化时自然在最后。
-2. **`renderClass` 会重新序列化**，而 Go 的序列化器把空元素写成 `<br/>`（无空格）。
-   所以过一个 `renderClass` 的片段里，`<br />` 会变成 `<br/>`。
-3. **`Md2VditorSVDOM` 最后会把整段的插入符 `‸` 换成 `<wbr>`**（`vditor_sv.go` 第 64 行）。
-   这是在入口方法里做的，不在渲染器里。
+1. **class 追加在标签末尾**（`domSetAttrValue` 是 append）。
+2. **空元素归一成 `<br/>`**（Go 打印器不给空元素加空格）。
+3. **文本节点解实体再转义**，用 stdlib 那张表：`&quot;` 和裸引号都变成 `&#34;`，
+   单引号变成 `&#39;`。
+
+还有一个：**孤立的结束标签会被丢掉**。`` `$x$` `` 在标题里时，Go 的 `renderInlineMathContent`
+会多写一个 `</code>`，但经过 `renderClass` 的解析，这个没配对的结束标签就没了。
+所以顶层判断要用**标签栈**，配对不上就丢弃。
+
+还有：**`Md2VditorSVDOM` 最后会把整段的插入符 `‸` 换成 `<wbr>`**（`vditor_sv.go` 第 64 行）。
+这是在入口方法里做的，不在渲染器里。
 
 ### 一个大坑：`escape_html` 千万别改成数字实体
 
@@ -81,13 +88,14 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 我误把后者那张表当成前者，改完四套判据全线退步一千多条
 （md2html 2194→2078、vditor 2197→1121、ir 2197→1118、sv 2174→1110），已回滚。
 
-### SV 剩下 23 条的分类
+### SV 剩下 5 条
 
-- `&#34;` vs `&quot;`（约 10 条）：**和上面那个坑同源**，但这些地方确实是 `&#34;`。
-  说明这些位置走的不是 `EscapeHTML`，到底是什么路径还没定位。
-  已确认输入都带引号（例：`*<span data-type="strong">11*<wbr></span>`）。
-- `\=` vs `=`（5 条）：需要 `escapeSetextHeadingMarkersInListParagraph`
-  （`render/setext.go`），它会给列表段落里看起来像 setext 标记的文本插反斜杠。
+- `#238`/`#239`/`#936`：脚注定义里的列表，`<span data-type="padding">` 少一层。
+  要对照 `renderFootnotesDef`（Go 第 398-432 行）重新核一遍，现在的缩进逻辑是推的。
+- `#1088`：`NodeLinkRefDef` 带标题时，标题那个 marker span 没输出。
+  现在只写了 label、冒号和 dest，结构可能和 Go 不一样。
+- `#1755`：脚注定义里的围栏代码块，`baz` 前面少一个 padding。
+  和 #238 同源，都是 `renderFootnotesDef` 里补 padding 的那段。
 - 行内数学写了个多余的 `</code>`（3 条）、列表 marker 里 padding 的位置（3 条）、
   其余零散。
 
