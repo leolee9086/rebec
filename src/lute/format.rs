@@ -1,0 +1,534 @@
+//! Markdown 格式化渲染器，逐函数对照 Lute 的 render/format_renderer.go（2028 行、145 个函数）。
+//!
+//! 它把 AST 再渲染回 Markdown，是所有“DOM/HTML → Markdown”路径的最后一步：
+//! VditorDOM2Md、VditorIRDOM2Md、BlockDOM2Md 最后都走这里。
+//!
+//! 和另外几个渲染器一样用输出缓冲栈（列表项要把子内容整体缩进），
+//! 但这里的 `Newline()` 判的是“上一次输出是不是已经是换行”，
+//! 所以同样要记 `last_out`。
+
+use serde_json::Value;
+
+use super::options::RenderOptions;
+use super::render_base::{data_bytes, Renderer, Status, Writer};
+
+/// 插入符，对应 editor.Caret。
+const CARET: char = '\u{2038}';
+
+pub struct FormatRenderer<'a> {
+    options: &'a RenderOptions,
+    stack: Vec<String>,
+    /// 最近输出的字节，够判“末尾是不是换行”就行。
+    last_out: String,
+    /// 只为满足 Renderer trait；Format 的输出不走它。
+    writer: Writer,
+}
+
+impl<'a> FormatRenderer<'a> {
+    pub fn new(options: &'a RenderOptions) -> Self {
+        Self {
+            options,
+            stack: vec![String::new()],
+            last_out: String::new(),
+            writer: Writer::new(),
+        }
+    }
+
+    pub fn render(mut self, tree: &Value) -> String {
+        self.walk(tree, &[], None, None);
+        let mut out = self.stack.pop().unwrap_or_default();
+        // 对应 renderDocument 退出：裁掉首尾空白，再补一个换行
+        out = out.trim_matches([' ', '\t', '\n']).to_string();
+        out.push('\n');
+        out
+    }
+
+    // ---------- 输出 ----------
+
+    fn current(&mut self) -> &mut String {
+        self.stack.last_mut().expect("栈底永远存在")
+    }
+
+    fn touch(&mut self, content: &str) {
+        self.last_out.push_str(content);
+        if self.last_out.len() > 1024 {
+            let mut keep = self.last_out.len() - 512;
+            while !self.last_out.is_char_boundary(keep) {
+                keep += 1;
+            }
+            self.last_out = self.last_out[keep..].to_string();
+        }
+    }
+
+    fn write_str(&mut self, content: &str) {
+        if content.is_empty() {
+            return;
+        }
+        self.current().push_str(content);
+        self.touch(content);
+    }
+
+    fn write(&mut self, content: &[u8]) {
+        self.write_str(&String::from_utf8_lossy(content));
+    }
+
+    /// 对应 Newline()：上一次输出已经是换行就什么都不做。
+    fn newline(&mut self) {
+        if !self.last_out.ends_with('\n') {
+            self.write_str("\n");
+        }
+    }
+
+    fn push_buffer(&mut self) {
+        self.stack.push(String::new());
+    }
+
+    /// 弹栈并把内容接到上层。
+    fn pop_buffer(&mut self) -> String {
+        let done = self.stack.pop().unwrap_or_default();
+        self.current().push_str(&done);
+        self.touch(&done.clone());
+        done
+    }
+
+    fn walk(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) -> Status {
+        super::render_base::walk(self, node, ancestors, previous, next)
+    }
+}
+
+impl<'a> Renderer for FormatRenderer<'a> {
+    fn writer_mut(&mut self) -> &mut Writer {
+        &mut self.writer
+    }
+
+    fn enter(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) -> Status {
+        FormatRenderer::enter(self, node, ancestors, previous, next)
+    }
+
+    fn exit(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+        FormatRenderer::exit(self, node, ancestors)
+    }
+}
+
+impl<'a> FormatRenderer<'a> {
+    fn enter(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) -> Status {
+        let Some(node_type) = node.get("Type").and_then(Value::as_str) else {
+            return Status::Continue;
+        };
+        match node_type {
+            "NodeDocument" => {
+                self.push_buffer();
+                Status::Continue
+            }
+            "NodeParagraph" => {
+                // 进入时不做事；收尾在 exit（还要看是不是紧凑列表、是不是单元格里）
+                self.push_buffer();
+                Status::Continue
+            }
+            "NodeText" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeHeading" => {
+                self.newline_before_block(node, previous);
+                let setext = node
+                    .get("HeadingSetext")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !setext {
+                    let level = node
+                        .get("HeadingLevel")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1)
+                        .clamp(1, 6) as usize;
+                    self.write_str(&"#".repeat(level));
+                    self.write_str(" ");
+                }
+                Status::Continue
+            }
+            "NodeHeadingC8hMarker" => Status::Continue,
+            "NodeHeadingID" => {
+                let tokens = String::from_utf8_lossy(&data_bytes(node)).into_owned();
+                self.write_str(&format!(" {{{tokens}}}"));
+                Status::Continue
+            }
+            "NodeList" => {
+                self.newline_before_block(node, previous);
+                self.push_buffer();
+                Status::Continue
+            }
+            "NodeListItem" => {
+                self.push_buffer();
+                // 列表项自己带块级 IAL 时先把它写进去（Go 是从下一个兄弟节点里取的）
+                if self.options.kramdown_block_ial {
+                    if let Some(ial) = next.filter(|sibling| {
+                        sibling.get("Type").and_then(Value::as_str) == Some("NodeKramdownBlockIAL")
+                    }) {
+                        let tokens = data_bytes(ial);
+                        self.write(&tokens);
+                    }
+                }
+                let first_child_is_list = node
+                    .get("Children")
+                    .and_then(Value::as_array)
+                    .and_then(|children| children.first())
+                    .map(|child| {
+                        matches!(
+                            child.get("Type").and_then(Value::as_str),
+                            Some("NodeList") | Some("NodeMindmap")
+                        )
+                    })
+                    .unwrap_or(false);
+                if first_child_is_list {
+                    self.newline();
+                }
+                Status::Continue
+            }
+            "NodeTaskListItemMarker" => {
+                let marker = task_list_item_marker(node);
+                self.write_str(&format!("[{marker}]"));
+                Status::Continue
+            }
+            "NodeThematicBreak" => {
+                if super::render_base::parent_is(ancestors, "NodeTableCell") {
+                    self.write_str("<hr/>");
+                } else {
+                    self.write_str("---");
+                    if self.without_kramdown_block_ial(node, ancestors) {
+                        self.write_str("\n\n");
+                    }
+                }
+                Status::Continue
+            }
+            "NodeHardBreak" => {
+                if !self.options.soft_break2_hard_break {
+                    self.write_str("\\\n");
+                } else if super::render_base::parent_is(ancestors, "NodeTableCell") {
+                    self.write_str("<br/>");
+                } else {
+                    self.write_str("\n");
+                }
+                Status::Continue
+            }
+            "NodeSoftBreak" => {
+                self.newline();
+                Status::Continue
+            }
+            _ => self.render_default(node),
+        }
+    }
+
+    fn exit(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+        let Some(node_type) = node.get("Type").and_then(Value::as_str) else {
+            return Status::Continue;
+        };
+        match node_type {
+            "NodeDocument" => {
+                self.pop_buffer();
+                Status::Continue
+            }
+            "NodeParagraph" => {
+                if super::render_base::parent_is(ancestors, "NodeTableCell") {
+                    return Status::Continue;
+                }
+                if self.without_kramdown_block_ial(node, ancestors) {
+                    self.newline();
+                }
+                let (in_tight_list, last_para) = self.list_item_context(node, ancestors);
+                if !in_tight_list || last_para {
+                    if self.without_kramdown_block_ial(node, ancestors) {
+                        self.write_str("\n");
+                    }
+                }
+                self.pop_buffer();
+                Status::Continue
+            }
+            "NodeHeading" => {
+                let setext = node
+                    .get("HeadingSetext")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if setext {
+                    self.write_str("\n");
+                    let level = node.get("HeadingLevel").and_then(Value::as_u64).unwrap_or(1);
+                    let len = super::render_base::setext_heading_len(node);
+                    if level == 1 {
+                        self.write_str(&"=".repeat(len));
+                    } else if level == 2 {
+                        self.write_str(&"-".repeat(len));
+                    }
+                }
+                if !super::render_base::parent_is(ancestors, "NodeTableCell")
+                    && self.without_kramdown_block_ial(node, ancestors)
+                {
+                    self.newline();
+                    self.write_str("\n");
+                }
+                Status::Continue
+            }
+            "NodeList" => {
+                self.pop_buffer();
+                let trimmed = self.current().trim_matches([' ', '\t', '\n']).to_string();
+                self.current().clear();
+                self.last_out.clear();
+                self.write_str(&trimmed);
+                if !super::render_base::parent_is(ancestors, "NodeTableCell")
+                    && self.without_kramdown_block_ial(node, ancestors)
+                {
+                    self.write_str("\n\n");
+                }
+                Status::Continue
+            }
+            "NodeListItem" => {
+                self.render_list_item_exit(node, ancestors);
+                Status::Continue
+            }
+            "NodeTaskListItemMarker" => {
+                self.write_str(" ");
+                Status::Continue
+            }
+            _ => self.render_default(node),
+        }
+    }
+
+    /// 未实现的节点。登记过但还没写的先安静跳过，没登记的按 Lute 那句 not found 输出。
+    fn render_default(&mut self, node: &Value) -> Status {
+        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        if super::registered::is_registered(super::registered::FORMAT, node_type) {
+            return Status::Continue;
+        }
+        let tokens = data_bytes(node);
+        self.write_str(&super::registered::not_found(node_type, &tokens));
+        Status::Continue
+    }
+
+    /// 对应 withoutKramdownBlockIAL：节点本身没有 IAL、或者下一个兄弟不是 IAL 节点时为真。
+    fn without_kramdown_block_ial(&self, node: &Value, ancestors: &[&Value]) -> bool {
+        if !self.options.kramdown_block_ial {
+            return true;
+        }
+        if super::render_base::properties_attrs(node).is_empty() {
+            return true;
+        }
+        sibling_after(node, ancestors)
+            .and_then(|next| next.get("Type"))
+            .and_then(Value::as_str)
+            != Some("NodeKramdownBlockIAL")
+    }
+
+    /// 对应 newlineBeforeBlock：前一个兄弟不是块、不是 IAL、不是任务标记时补一个换行。
+    fn newline_before_block(&mut self, _node: &Value, previous: Option<&Value>) {
+        let Some(previous) = previous else {
+            return;
+        };
+        let previous_type = previous.get("Type").and_then(Value::as_str).unwrap_or("");
+        let is_block = is_block_type(previous_type);
+        if !is_block
+            && previous_type != "NodeKramdownBlockIAL"
+            && previous_type != "NodeTaskListItemMarker"
+        {
+            self.newline();
+        }
+    }
+
+    /// 判断段落是不是在紧凑列表里，以及是不是「最后一项的最后一段」。
+    fn list_item_context(&self, node: &Value, ancestors: &[&Value]) -> (bool, bool) {
+        let Some(parent) = ancestors.last() else {
+            return (false, false);
+        };
+        let parent_type = parent.get("Type").and_then(Value::as_str).unwrap_or("");
+        if parent_type != "NodeListItem" && parent_type != "NodeMindmapItem" {
+            return (false, false);
+        }
+        let Some(list) = ancestors.get(ancestors.len().saturating_sub(2)) else {
+            return (true, false);
+        };
+        let tight = list
+            .get("ListData")
+            .and_then(|data| data.get("Tight"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let last_para = sibling_after(parent, ancestors).is_none()
+            && sibling_after(node, ancestors).is_none();
+        (tight, last_para)
+    }
+
+    /// 对应 renderListItem 的退出部分：整段缩进后接列表标记。
+    fn render_list_item_exit(&mut self, node: &Value, ancestors: &[&Value]) {
+        let content = self.stack.pop().unwrap_or_default();
+        let list_data = node.get("ListData");
+        let typ = list_data
+            .and_then(|data| data.get("Typ"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mut indent = list_data
+            .and_then(|data| data.get("Marker"))
+            .and_then(Value::as_str)
+            .map(|text| super::render_base::base64_decode(text).len() + 1)
+            .unwrap_or(1);
+        if typ == 1 && indent < 3 {
+            indent += 1;
+        }
+        let bullet_char = list_data
+            .and_then(|data| data.get("BulletChar"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if typ == 3
+            && (bullet_char == 0
+                || (bullet_char == b'*' as u64 || bullet_char == b'-' as u64)
+                    && node
+                        .get("Children")
+                        .and_then(Value::as_array)
+                        .and_then(|children| children.get(1))
+                        .and_then(|second| second.get("Type"))
+                        .and_then(Value::as_str)
+                        == Some("NodeCallout"))
+        {
+            indent += 4;
+        }
+
+        let indent_spaces = " ".repeat(indent);
+        let mut indented = String::with_capacity(content.len() + indent * 8);
+        for line in content.split('\n') {
+            if line.is_empty() {
+                indented.push('\n');
+                continue;
+            }
+            indented.push_str(&indent_spaces);
+            indented.push_str(line);
+            indented.push('\n');
+        }
+        let mut buf = if indent < indented.len() {
+            indented[indent..].to_string()
+        } else {
+            indented
+        };
+
+        let mut marker = String::new();
+        if typ == 1 || (typ == 3 && bullet_char == 0) {
+            let num = list_data
+                .and_then(|data| data.get("Num"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let delimiter = list_data
+                .and_then(|data| data.get("Delimiter"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if num == 0 && delimiter == 0 {
+                marker.push_str(
+                    &list_data
+                        .and_then(|data| data.get("Marker"))
+                        .and_then(Value::as_str)
+                        .map(|text| String::from_utf8_lossy(&super::render_base::base64_decode(text)).into_owned())
+                        .unwrap_or_default(),
+                );
+            } else {
+                marker.push_str(&format!("{num}{}", delimiter as u8 as char));
+            }
+        } else if !self.options.unordered_list_marker.is_empty() {
+            marker.push_str(&self.options.unordered_list_marker);
+        } else {
+            marker.push_str(
+                &list_data
+                    .and_then(|data| data.get("Marker"))
+                    .and_then(Value::as_str)
+                    .map(|text| String::from_utf8_lossy(&super::render_base::base64_decode(text)).into_owned())
+                    .unwrap_or_default(),
+            );
+        }
+        marker.push(' ');
+        buf = format!("{marker}{buf}");
+        let in_cell = super::render_base::parent_is(ancestors, "NodeTableCell");
+        if in_cell {
+            buf = buf.replace('\n', "");
+        }
+        self.current().push_str(&buf);
+        self.touch(&buf);
+        let trimmed = self.current().trim_matches([' ', '\t', '\n']).to_string();
+        self.current().clear();
+        self.last_out.clear();
+        self.write_str(&trimmed);
+        if !in_cell {
+            self.write_str("\n");
+        }
+    }
+}
+
+/// 对应 NormalizedTaskListItemMarker。
+fn task_list_item_marker(node: &Value) -> char {
+    let checked = node
+        .get("TaskListItemChecked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if checked {
+        'X'
+    } else {
+        ' '
+    }
+}
+
+/// 取同一个父节点下、排在 node 后面的那个兄弟。
+fn sibling_after<'a>(node: &Value, ancestors: &[&'a Value]) -> Option<&'a Value> {
+    let parent = ancestors.last()?;
+    let children = parent.get("Children").and_then(Value::as_array)?;
+    let index = children
+        .iter()
+        .position(|child| std::ptr::eq(child, node))?;
+    children.get(index + 1)
+}
+
+/// 对应 ast.Node.IsBlock()。
+fn is_block_type(node_type: &str) -> bool {
+    matches!(
+        node_type,
+        "NodeDocument"
+            | "NodeParagraph"
+            | "NodeHeading"
+            | "NodeThematicBreak"
+            | "NodeBlockquote"
+            | "NodeList"
+            | "NodeListItem"
+            | "NodeHTMLBlock"
+            | "NodeCodeBlock"
+            | "NodeTable"
+            | "NodeMathBlock"
+            | "NodeFootnotesDefBlock"
+            | "NodeFootnotesDef"
+            | "NodeToC"
+            | "NodeYamlFrontMatter"
+            | "NodeBlockQueryEmbed"
+            | "NodeKramdownBlockIAL"
+            | "NodeSuperBlock"
+            | "NodeGitConflict"
+            | "NodeAudio"
+            | "NodeVideo"
+            | "NodeIFrame"
+            | "NodeWidget"
+            | "NodeAttributeView"
+            | "NodeCustomBlock"
+            | "NodeCallout"
+            | "NodeTabs"
+            | "NodeTabItem"
+            | "NodeMindmap"
+            | "NodeMindmapItem"
+    )
+}

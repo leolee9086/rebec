@@ -14,6 +14,7 @@ pub mod options;
 pub mod registered;
 pub mod render;
 pub mod render_base;
+pub mod format;
 pub mod space;
 pub mod vditor;
 pub mod vditor_ir;
@@ -245,6 +246,16 @@ impl Lute {
         vditor_sv::SvRenderer::new(&self.render_options)
             .render(&tree)
             .replace('\u{2038}', "<wbr>")
+    }
+
+    /// 对应 `Format`：把 Markdown 重新格式化（解析成 AST 再渲染回 Markdown）。
+    pub fn format(&self, markdown: &str) -> String {
+        let mut source = markdown.to_string();
+        if !source.ends_with('\n') {
+            source.push('\n');
+        }
+        let tree = md::parse_with(&source, &self.parse_options);
+        format::FormatRenderer::new(&self.render_options).render(&tree)
     }
 
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。

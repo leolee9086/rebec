@@ -13,6 +13,7 @@ const FILES = {
   WYSIWYG: 'vditor_wysiwyg_renderer.go',
   IR: 'vditor_ir_renderer.go',
   SV: 'vditor_sv_renderer.go',
+  FORMAT: 'format_renderer.go',
 };
 const OUT = 'D:/dev/rebec/src/lute/registered.rs';
 
