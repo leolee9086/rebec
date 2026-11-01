@@ -22,6 +22,10 @@ pub struct FormatRenderer<'a> {
     last_out: String,
     /// 只为满足 Renderer trait；Format 的输出不走它。
     writer: Writer,
+    /// 表格每列的最大内容宽度，按单元格节点地址索。
+    /// Go 是直接写在节点的 TableCellContentMaxWidth 字段上，
+    /// 我们这边的 AST 是只读的 Value，所以放外面。
+    cell_max_width: std::collections::HashMap<usize, usize>,
 }
 
 impl<'a> FormatRenderer<'a> {
@@ -31,6 +35,7 @@ impl<'a> FormatRenderer<'a> {
             stack: vec![String::new()],
             last_out: String::new(),
             writer: Writer::new(),
+            cell_max_width: std::collections::HashMap::new(),
         }
     }
 
@@ -443,7 +448,64 @@ impl<'a> FormatRenderer<'a> {
                 self.write_str("\n");
                 Status::Continue
             }
-            "NodeCodeBlock" => Status::Continue,
+            "NodeCodeBlock" => {
+                self.newline();
+                let fenced = node
+                    .get("IsFencedCodeBlock")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !fenced {
+                    // 缩进代码块回写成围栏形式：``` + 首孩子 tokens + ````
+                    self.write_str("```\n");
+                    let first = node
+                        .get("Children")
+                        .and_then(Value::as_array)
+                        .and_then(|children| children.first())
+                        .map(data_bytes)
+                        .unwrap_or_default();
+                    self.write(&first);
+                    self.write_str("```");
+                    self.newline();
+                    if !is_last_node(node, ancestors)
+                        && self.without_kramdown_block_ial(node, ancestors)
+                    {
+                        self.write_str("\n");
+                    }
+                    return Status::SkipChildren;
+                }
+                Status::Continue
+            }
+            "NodeLinkRefDefBlock" => Status::Continue,
+            "NodeTable" => {
+                self.compute_table_widths(node);
+                Status::Continue
+            }
+            "NodeTableHead" => Status::Continue,
+            "NodeTableRow" => Status::Continue,
+            "NodeTableCell" => {
+                let width = subtree_token_len(node);
+                let max = self
+                    .cell_max_width
+                    .get(&cell_key(node))
+                    .copied()
+                    .unwrap_or(width);
+                let padding = max.saturating_sub(width);
+                self.write_str("|");
+                self.write_str(" ");
+                match table_cell_align(node) {
+                    2 => self.write_str(&" ".repeat(padding / 2)),
+                    3 => self.write_str(&" ".repeat(padding)),
+                    _ => {}
+                }
+                Status::Continue
+            }
+            "NodeLinkRefDef" => {
+                self.write_str("[");
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                self.write_str("]: ");
+                Status::Continue
+            }
             "NodeBlockquote" => {
                 self.newline_before_block(node, previous);
                 self.push_buffer();
@@ -614,6 +676,43 @@ impl<'a> FormatRenderer<'a> {
             }
             "NodeBlockquote" => {
                 self.render_blockquote_exit(node, ancestors);
+                Status::Continue
+            }
+            "NodeLinkRefDef" => {
+                self.write_str("\n");
+                Status::Continue
+            }
+            "NodeTableRow" => {
+                self.write_str("|\n");
+                Status::Continue
+            }
+            "NodeTableCell" => {
+                let width = subtree_token_len(node);
+                let max = self
+                    .cell_max_width
+                    .get(&cell_key(node))
+                    .copied()
+                    .unwrap_or(width);
+                let padding = max.saturating_sub(width);
+                match table_cell_align(node) {
+                    2 => self.write_str(&" ".repeat(padding / 2)),
+                    3 => {}
+                    _ => self.write_str(&" ".repeat(padding)),
+                }
+                self.write_str(" ");
+                Status::Continue
+            }
+            "NodeTableHead" => {
+                self.render_table_head_separator(node);
+                Status::Continue
+            }
+            "NodeTable" => {
+                self.newline();
+                if !is_last_node(node, ancestors)
+                    && self.without_kramdown_block_ial(node, ancestors)
+                {
+                    self.write_str("\n");
+                }
                 Status::Continue
             }
             "NodeTaskListItemMarker" => {
@@ -800,6 +899,114 @@ impl<'a> FormatRenderer<'a> {
         {
             self.write_str("\n\n");
         }
+    }
+
+    /// 对应 renderTable 进入时那段：按列算出每个单元格的内容宽度上限。
+    fn compute_table_widths(&mut self, node: &Value) {
+        let Some(head) = super::render_base::find_child_by_type(node, "NodeTableHead") else {
+            return;
+        };
+        let Some(head_row) = head
+            .get("Children")
+            .and_then(Value::as_array)
+            .and_then(|children| children.first())
+        else {
+            return;
+        };
+        let mut rows: Vec<&Value> = vec![head_row];
+        if let Some(children) = node.get("Children").and_then(Value::as_array) {
+            for child in children {
+                if std::ptr::eq(child, head) {
+                    continue;
+                }
+                rows.push(child);
+            }
+        }
+        let col_count = head_row
+            .get("Children")
+            .and_then(Value::as_array)
+            .map(|cells| cells.len())
+            .unwrap_or(0);
+        for col in 0..col_count {
+            let mut max = 0usize;
+            for row in &rows {
+                if let Some(cell) = row
+                    .get("Children")
+                    .and_then(Value::as_array)
+                    .and_then(|cells| cells.get(col))
+                {
+                    max = max.max(subtree_token_len(cell));
+                }
+            }
+            for row in &rows {
+                if let Some(cell) = row
+                    .get("Children")
+                    .and_then(Value::as_array)
+                    .and_then(|cells| cells.get(col))
+                {
+                    self.cell_max_width.insert(cell_key(cell), max);
+                }
+            }
+        }
+    }
+
+    /// 对应 renderTableHead 退出时输出那行分隔线。
+    fn render_table_head_separator(&mut self, node: &Value) {
+        let Some(head_row) = node
+            .get("Children")
+            .and_then(Value::as_array)
+            .and_then(|children| children.first())
+        else {
+            return;
+        };
+        let Some(cells) = head_row.get("Children").and_then(Value::as_array) else {
+            return;
+        };
+        for th in cells {
+            if th.get("Type").and_then(Value::as_str) == Some("NodeKramdownSpanIAL") {
+                continue;
+            }
+            let max = self
+                .cell_max_width
+                .get(&cell_key(th))
+                .copied()
+                .unwrap_or_else(|| subtree_token_len(th));
+            match table_cell_align(th) {
+                0 => {
+                    self.write_str("| -");
+                    let pad = max.saturating_sub(1);
+                    if pad > 0 {
+                        self.write_str(&"-".repeat(pad));
+                    }
+                    self.write_str(" ");
+                }
+                1 => {
+                    self.write_str("| :-");
+                    let pad = max.saturating_sub(2);
+                    if pad > 0 {
+                        self.write_str(&"-".repeat(pad));
+                    }
+                    self.write_str(" ");
+                }
+                2 => {
+                    self.write_str("| :-");
+                    let pad = max.saturating_sub(3);
+                    if pad > 0 {
+                        self.write_str(&"-".repeat(pad));
+                    }
+                    self.write_str(": ");
+                }
+                _ => {
+                    self.write_str("| -");
+                    let pad = max.saturating_sub(2);
+                    if pad > 0 {
+                        self.write_str(&"-".repeat(pad));
+                    }
+                    self.write_str(": ");
+                }
+            }
+        }
+        self.write_str("|\n");
     }
 
     /// 对应 withoutKramdownBlockIAL：节点本身没有 IAL、或者下一个兄弟不是 IAL 节点时为真。
@@ -1016,6 +1223,29 @@ fn is_block_type(node_type: &str) -> bool {
 /// 对应 lex.IsBlank：只含空格或制表符（不含换行）。
 fn is_blank_line(line: &str) -> bool {
     line.chars().all(|ch| ch == ' ' || ch == '\t')
+}
+
+/// 用节点地址当键（Value 是可共享引用，不能直接当 HashMap 的键）。
+fn cell_key(node: &Value) -> usize {
+    node as *const Value as usize
+}
+
+/// 对应 ast.Node.TokenLen：子树里所有 Tokens 的字节数之和。
+fn subtree_token_len(node: &Value) -> usize {
+    let mut total = data_bytes(node).len();
+    if let Some(children) = node.get("Children").and_then(Value::as_array) {
+        for child in children {
+            total += subtree_token_len(child);
+        }
+    }
+    total
+}
+
+/// 单元格的对齐方式：0 默认、1 左、2 居中、3 右。
+fn table_cell_align(node: &Value) -> u64 {
+    node.get("TableCellAlign")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
 }
 
 /// 对应 ast.Node.PreviousNodeText：把前面那个节点的可见文本取出来。
