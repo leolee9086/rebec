@@ -95,19 +95,49 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 我误把后者那张表当成前者，改完四套判据全线退步一千多条
 （md2html 2194→2078、vditor 2197→1121、ir 2197→1118、sv 2174→1110），已回滚。
 
-### 下一步不是磨渲染器了
+### 下一块：双向转换 / Format / Spin / BlockDOM（判据已建好，实现为零）
 
-四个渲染器里三个已经全量一致，md2html 剩下的 3 条卡在 chroma 词法器库上（不是能单独拧的 bug）。
-继续在渲染器上磨已经没多少油水，**真正没动过的是下面这些方法**，它们目前**一条判据都没有**：
+四个渲染器里三个已经全量一致，md2html 剩下的 3 条卡在 chroma 词法器库上。
+真正没动过的是下面这批方法，它们之前**一条判据都没有**，现在有了。
 
-- `HTML2Md`（85 KB）、`Format`（61 KB）
-- `VditorDOM2Md` / `VditorDOM2HTML` / `VditorIRDOM2Md` / `VditorIRDOM2HTML`
-- `SpinVditorDOM` / `SpinVditorIRDOM` / `SpinVditorSVDOM`
-- `Md2BlockDOM` / `BlockDOM2Md` / `BlockDOM2HTML` 等
-- `RenderEChartsJSON` / `RenderKityMinderJSON` / `TextBundle` / `Sanitize`
+`renderprobe` 新增 11 列（均在 `D:\dev\dsh-session-sy\tools\sycheck\renderprobe`）：
+`format`、`vditor2md`、`vditor2html`、`ir2md`、`ir2html`、`html2md`、
+`spinVditor`、`spinIr`、`spinSv`、`blockDOM`、`blockDOM2md`、`blockDOM2html`。
 
-做法和渲染器一样：先用 `renderprobe` 或新探针把 Go 的真值算出来做成基准，
-再写差分脚本，再实现。**没有基准之前不能说“实现了”。**
+重生成基准：
+
+```
+..\dsh-session-sy\tools\sycheck\renderprobe.exe ..\dsh-session-sy\.tmp-import\lute-cases.json tools\jsprobe\go-default-2197.json default
+..\dsh-session-sy\tools\sycheck\renderprobe.exe ..\dsh-session-sy\.tmp-import\lute-cases.json tools\jsprobe\go-siyuan-2197.json siyuan
+```
+
+两份基准各 43 MB，**不入库**（用上面命令随时重生）。统计用 `node tools/jsprobe/probe_stats.cjs <基准>`。
+
+**default 配置的真值情况**（2197 条）：
+
+| 列 | panic | 空串 | 与输入相同 |
+|---|---|---|---|
+| format | 1 | 0 | 302 |
+| vditor2md | 0 | 0 | 274 |
+| vditor2html | 0 | 9 | 10 |
+| ir2md | 0 | 0 | 294 |
+| ir2html | 0 | 6 | 10 |
+| html2md | 0 | 0 | 154 |
+| spinVditor / spinIr / spinSv | 0 | 9/6/3 | 0 |
+| blockDOM / blockDOM2md | 43 | 3 / 0 | 0 |
+| blockDOM2html | 0 | 3 | 2 |
+
+**两个必须知道的事实**：
+
+1. **Lute 自己会 panic**。`Format` 在 `format_renderer.go:1359` 解空指针，
+   `Md2BlockDOM` 在 `protyle_renderer.go:770` 解空指针，都是 default 配置下碰到链接引用定义时炸的。
+   探针用 `safeCall` 把 panic 记成 `!!panic: …`，**这些用例没有真值可对齐**，做差分时要单独排除。
+2. **思源配置（KramdownBlockIAL=true）在解析器就炸**：
+   `parse.go:100` 的 `finalParseBlockIAL` 对 27-29 条 CommonMark 用例越界。
+   所以这批 CommonMark 语料不适合当思源配置的判据，思源那边需要单独找真调用。
+
+实现顺序按两个使用方的需要排：`VditorDOM2Md`（Vditor 的 getValue）、`SpinVditorDOM`（编辑态）、
+`Format`、`HTML2Md`，最后是思源的 BlockDOM。每个都要先读完整 Go 源码再写，不猜。
 
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
