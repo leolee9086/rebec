@@ -51,10 +51,30 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 
 | 渲摓器 | 起点 | 现在 | 剩余 |
 | -------- | ------ | ------ | ---- |
-| md2html  | 2049   | 2159   | 38   |
-| vditor   | 2098   | 2182   | 15   |
+| md2html  | 2049   | 2168   | 29   |
+| vditor   | 2098   | 2193   | 4    |
 | ir       | 2126   | 2189   | 8    |
 | sv       | 未实现 | 未实现 | 全部 |
+
+### 块级 IAL：那个找不到的开关路径就是它
+
+解析器早就把 `{: …}` 挂成 `Properties` 了。之前找不到“为何开关关着也会解析”，
+因为实现它的不是 `parseKramdownBlockIAL`（那个查开关），而是
+`parseKramdownIALInListItem`——**这一条不查开关**。
+
+渲摓侧：**HTML 和 wysiwyg 的 `<p>` 会输出这些属性，IR 不会**（IR 的 renderParagraph
+只有 data-block）。我一开始把三条都改了，ir 直接退了 10 条，回滚后对了。
+
+代码块 `caretInInfo`：` ```‸ ` 这种 info 里带插入符的，Lute 会先删掉再取语言，
+并抑制 `display: none`。两个 Vditor 渲摓器都补了。
+
+### IR 剩下的 8 条（已定位，未做）
+
+- `#1006/#1007` mindmap 的 `data-code`（需 EChartsMindmap；vditor 剩下的也包含这 2 条）
+- `#1770/#1771` IR 图片：插入符要放在 `<img>` 前，rebec 放在 span 后
+- `#211` `:smile::smile:` 两个 emoji 之间缺零宽空格
+- `#1784` 列表里 ` ```‸ ` 的 `<wbr>` 与 `<code class>`（行为还没想通）
+- `#2190/#2191` 表格单元格末尾要补一个 `<br />` 占位符
 
 还有一条结构性的改善：新增 `src/lute/registered.rs`（由 `tools/jsprobe/gen_registered.cjs`
 从 Go 源码机械生成），里面是三个渲摓器各自登记过的节点类型清单。
