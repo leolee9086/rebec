@@ -1,0 +1,39 @@
+{
+  "name": "@leolee9086/rebec",
+  "version": "0.1.0",
+  "description": "Markdown 引擎 + DSH 会话日志解析（多帧 zstd + JSONL，支持分批续读）+ 思源 .sy 双向转换",
+  "main": "index.cjs",
+  "files": [
+    "index.cjs",
+    "rebec.node",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "author": "leolee9086",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leolee9086/rebec.git"
+  },
+  "keywords": [
+    "dsh",
+    "session",
+    "zstd",
+    "jsonl",
+    "markdown",
+    "siyuan",
+    "napi"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "napi": {
+    "name": "rebec",
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "x86_64-pc-windows-msvc"
+      ]
+    }
+  }
+}
