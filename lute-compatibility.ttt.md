@@ -54,9 +54,18 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | md2html  | 2049   | 2194   | 3    |
 | vditor   | 2098   | 2197   | 0    |
 | ir       | 2126   | 2197   | 0    |
-| sv       | 未实现 | 未实现 | 全部 |
+| sv       | 0      | 3      | 2194 |
 
 **vditor（Md2VditorDOM）与 ir（Md2VditorIRDOM）在 2197 条 Lute 测试语料上已经全部逐字节一致。**
+
+### SV 渲染器：骨架已上，基线 3/2197
+
+已落盘 `src/lute/vditor_sv.rs` 和 `examples/sv_cases.rs`，SV 现在也进同一套 2197 条判据。
+骨架包含：输出缓冲栈、幂等的 `Newline()`（靠 `last_out`）、
+`renderClass` 的等价实现（只扫顶层元素开始标签追加 class）。
+已实现的节点：段落、文本、强调/加粗/删除线/标记/上下标的标记符与包装、
+行内代码、代码块、数学块/ YAML 内容、分割线。其余节点走 `render_default`
+输出 `not found render function`，所以“还剩多少没接”在差分里是直接可数的。
 
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
