@@ -397,6 +397,8 @@ impl<'a> SvRenderer<'a> {
                         tokens.remove(0);
                     }
                 }
+                // 列表段落里看起来像 setext 标记的行要插反斜杠，否则回写会被当成标题线
+                tokens = escape_setext_markers_in_list_paragraph(node, ancestors, tokens);
                 let trimmed = String::from_utf8_lossy(&tokens)
                     .trim_end_matches('\n')
                     .to_string();
@@ -1167,4 +1169,225 @@ fn is_block_type(node_type: &str) -> bool {
 #[allow(dead_code)]
 fn previous_node_text(previous: Option<&Value>) -> String {
     previous_text(previous).replace(CARET, "")
+}
+
+// ---------- 列表段落里的 setext 标记转义 ----------
+//
+// 对应 render/setext.go 里那三个函数。因为 `-` / `=` 出现在列表段落的续行里时，
+// 回写成 Markdown 会被当成 setext 标题线，所以渲染器要提前插一个反斜杠。
+
+/// 对应 escapeSetextHeadingMarkersInListParagraph。
+fn escape_setext_markers_in_list_paragraph(
+    node: &Value,
+    ancestors: &[&Value],
+    tokens: Vec<u8>,
+) -> Vec<u8> {
+    // 只在「文本 → 段落 → 列表项」这一种位置上做
+    if node.get("Type").and_then(Value::as_str) != Some("NodeText") {
+        return tokens;
+    }
+    if ancestors
+        .last()
+        .and_then(|parent| parent.get("Type"))
+        .and_then(Value::as_str)
+        != Some("NodeParagraph")
+    {
+        return tokens;
+    }
+    if ancestors
+        .get(ancestors.len().saturating_sub(2))
+        .and_then(|grandparent| grandparent.get("Type"))
+        .and_then(Value::as_str)
+        != Some("NodeListItem")
+    {
+        return tokens;
+    }
+
+    let mut offsets: Vec<usize> = Vec::new();
+    if let Some(offset) = setext_marker_offset_in_list_paragraph(node, ancestors) {
+        offsets.push(offset);
+    }
+    // 再从第一个换行之后逐行看
+    if let Some(first_newline) = tokens.iter().position(|&byte| byte == b'\n') {
+        let mut line_start = first_newline + 1;
+        while line_start <= tokens.len() {
+            let line_end = tokens[line_start..]
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .map(|pos| line_start + pos)
+                .unwrap_or(tokens.len());
+            if let Some(offset) = setext_marker_offset(&tokens[line_start..line_end]) {
+                offsets.push(line_start + offset);
+            }
+            if line_end >= tokens.len() {
+                break;
+            }
+            line_start = line_end + 1;
+        }
+    }
+    if offsets.is_empty() {
+        return tokens;
+    }
+
+    let mut escaped = tokens;
+    for &offset in offsets.iter().rev() {
+        escaped.insert(offset, b'\\');
+    }
+    escaped
+}
+
+/// 对应 setextHeadingMarkerOffset：一行里如果就是一个 setext 标记，返回首字符位置。
+fn setext_marker_offset(tokens: &[u8]) -> Option<usize> {
+    let caret = CARET.to_string().into_bytes();
+    let mut leading_whitespace = 0usize;
+    let mut marker = 0u8;
+    let mut marker_offset: Option<usize> = None;
+    let mut trailing_whitespace = false;
+    let mut marker_count = 0usize;
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if tokens[index..].starts_with(&caret) {
+            index += caret.len();
+            continue;
+        }
+        let token = tokens[index];
+        if marker == 0 {
+            if token == b' ' || token == b'\t' {
+                leading_whitespace += 1;
+                if leading_whitespace > 3 {
+                    return None;
+                }
+                index += 1;
+                continue;
+            }
+            if token != b'-' && token != b'=' {
+                return None;
+            }
+            marker = token;
+            marker_offset = Some(index);
+            marker_count = 1;
+            index += 1;
+            continue;
+        }
+        if marker == token && !trailing_whitespace {
+            marker_count += 1;
+            index += 1;
+            continue;
+        }
+        if token == b' ' || token == b'\t' {
+            trailing_whitespace = true;
+            index += 1;
+            continue;
+        }
+        return None;
+    }
+    if marker_count == 0 {
+        return None;
+    }
+    marker_offset
+}
+
+/// 对应 setextHeadingMarkerOffsetInListParagraph。
+///
+/// 它从当前节点往前扫到所在行开头（遇到软换行/硬换行才停），
+/// 同时要求标记符的首字符就在**当前节点**里，否则返回 None。
+fn setext_marker_offset_in_list_paragraph(
+    node: &Value,
+    ancestors: &[&Value],
+) -> Option<usize> {
+    let siblings = preceding_siblings(node, ancestors);
+    let mut line_start: Vec<&Value> = Vec::new();
+    let mut found_break = false;
+    for sibling in siblings.iter().rev() {
+        let sibling_type = sibling.get("Type").and_then(Value::as_str);
+        if sibling_type == Some("NodeSoftBreak") || sibling_type == Some("NodeHardBreak") {
+            found_break = true;
+            break;
+        }
+        line_start.push(sibling);
+    }
+    if !found_break {
+        return None;
+    }
+    line_start.reverse();
+    line_start.push(node);
+
+    let caret = CARET.to_string().into_bytes();
+    let mut leading_whitespace = 0usize;
+    let mut marker = 0u8;
+    let mut marker_count = 0usize;
+    let mut marker_is_this_node = false;
+    let mut marker_offset: Option<usize> = None;
+    let mut trailing_whitespace = false;
+
+    for current in &line_start {
+        let current_type = current.get("Type").and_then(Value::as_str);
+        if current_type == Some("NodeSoftBreak") || current_type == Some("NodeHardBreak") {
+            break;
+        }
+        if current_type != Some("NodeText") {
+            return None;
+        }
+        let tokens = data_bytes(current);
+        let mut index = 0usize;
+        while index < tokens.len() {
+            if tokens[index..].starts_with(&caret) {
+                index += caret.len();
+                continue;
+            }
+            let token = tokens[index];
+            if marker == 0 {
+                if token == b' ' || token == b'\t' {
+                    leading_whitespace += 1;
+                    if leading_whitespace > 3 {
+                        return None;
+                    }
+                    index += 1;
+                    continue;
+                }
+                if token != b'-' && token != b'=' {
+                    return None;
+                }
+                marker = token;
+                marker_count = 1;
+                marker_is_this_node = std::ptr::eq(*current, node);
+                marker_offset = Some(index);
+                index += 1;
+                continue;
+            }
+            if marker == token && !trailing_whitespace {
+                marker_count += 1;
+                index += 1;
+                continue;
+            }
+            if token == b' ' || token == b'\t' {
+                trailing_whitespace = true;
+                index += 1;
+                continue;
+            }
+            return None;
+        }
+    }
+
+    if marker_count == 0 || !marker_is_this_node {
+        return None;
+    }
+    marker_offset
+}
+
+/// 取同一个父节点下、排在 node 前面的那些兄弟节点。
+fn preceding_siblings<'a>(node: &Value, ancestors: &[&'a Value]) -> Vec<&'a Value> {
+    let Some(parent) = ancestors.last() else {
+        return Vec::new();
+    };
+    let Some(children) = parent.get("Children").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let Some(index) = children
+        .iter()
+        .position(|child| std::ptr::eq(child, node))
+    else {
+        return Vec::new();
+    };
+    children[..index].iter().collect()
 }
