@@ -42,6 +42,8 @@ pub struct SvRenderer<'a> {
     skip_link_ref_image_children: bool,
     /// 全量脚注定义（文档顺序），用于把引用关联回定义。
     footnote_index: Vec<Value>,
+    /// 脚注定义里的围栏代码块收尾标记：缩进要写进 marker span 里面。
+    footnote_padding_inside_marker: bool,
 }
 
 impl<'a> SvRenderer<'a> {
@@ -54,6 +56,7 @@ impl<'a> SvRenderer<'a> {
             strip_next_text_leading_space: false,
             skip_link_ref_image_children: false,
             footnote_index: Vec::new(),
+            footnote_padding_inside_marker: false,
         }
     }
 
@@ -532,7 +535,22 @@ impl<'a> SvRenderer<'a> {
             "NodeCodeBlockFenceCloseMarker" => {
                 let text = String::from_utf8_lossy(&data_bytes(node)).into_owned();
                 self.newline();
-                self.marker_type_first("code-block-close-marker", "", &text);
+                if std::mem::take(&mut self.footnote_padding_inside_marker) {
+                    // 脚注定义里：缩进拼在 tokens 前面，所以落在 marker span 里面
+                    self.tag(
+                        "span",
+                        &[
+                            ("data-type", "code-block-close-marker".to_string()),
+                            ("class", "vditor-sv__marker".to_string()),
+                        ],
+                        false,
+                    );
+                    self.write_str("<span data-type=\"padding\">    </span>");
+                    self.write_str(&text);
+                    self.tag("/span", &[], false);
+                } else {
+                    self.marker_type_first("code-block-close-marker", "", &text);
+                }
                 self.newline();
                 Status::Continue
             }
@@ -976,25 +994,70 @@ impl<'a> SvRenderer<'a> {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        let Some(first_child) = children.first() else {
+            return;
+        };
         for (index, child) in children.iter().enumerate() {
-            // 除第一个孩子外，每个块级块前面补一个四空格缩进
-            if index > 0 {
-                let child_type = child.get("Type").and_then(Value::as_str).unwrap_or("");
-                let needs_padding = is_block_type(child_type)
-                    || child_type == "NodeCodeBlockCode"
-                    || child_type == "NodeCodeBlockFenceCloseMarker";
-                if needs_padding {
-                    self.write_str("<span data-type=\"padding\">    </span>");
-                }
-            }
             let last = if index > 0 {
                 Some(&children[index - 1])
             } else {
                 None
             };
             let follow = children.get(index + 1);
-            self.walk(child, &chain, last, follow);
+            self.walk_footnotes(child, &chain, last, follow, first_child);
         }
+    }
+
+    /// 脚注定义里的递归遍历。
+    ///
+    /// 和普通 `walk` 的区别：**除定义的第一个子节点外，每个块级节点前面都要补一个
+    /// 四空格缩进**（Go 那边是把 `ast.Walk` 包在循环里做的）。所以列表会补一次、
+    /// 列表项再补一次，输出里就是两个 padding。
+    fn walk_footnotes(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+        first_child: &Value,
+    ) -> Status {
+        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        if !std::ptr::eq(node, first_child) {
+            let is_fence_close = node_type == "NodeCodeBlockFenceCloseMarker";
+            if is_block_type(node_type) || node_type == "NodeCodeBlockCode" || is_fence_close {
+                if is_fence_close {
+                    // Go 是把这个 padding 拼到 tokens 前面，所以它落在 marker span 里面
+                    self.footnote_padding_inside_marker = true;
+                } else {
+                    self.write_str("<span data-type=\"padding\">    </span>");
+                }
+            }
+        }
+
+        // 这里不能用 render_base::walk：它不会继续给后代补 padding。
+        // Go 是把 ast.Walk 包在循环里，整棵子树每个块级节点都会命中。
+        let status = self.enter(node, ancestors, previous, next);
+        if status == Status::Stop {
+            return Status::Stop;
+        }
+        if status != Status::SkipChildren {
+            if let Some(children) = node.get("Children").and_then(Value::as_array) {
+                let mut chain: Vec<&Value> = ancestors.to_vec();
+                chain.push(node);
+                for (index, child) in children.iter().enumerate() {
+                    let last = if index > 0 {
+                        Some(&children[index - 1])
+                    } else {
+                        None
+                    };
+                    let follow = children.get(index + 1);
+                    if self.walk_footnotes(child, &chain, last, follow, first_child) == Status::Stop {
+                        return Status::Stop;
+                    }
+                }
+            }
+        }
+        self.exit(node, ancestors)
     }
 
     /// 对应 renderFootnotesRef。
@@ -1158,19 +1221,41 @@ fn data_char_tokens(node: &Value) -> String {
     String::from_utf8_lossy(&data_bytes(node)).into_owned()
 }
 
-/// 块级节点类型（用来判断脚注定义里要不要补缩进 padding）。
+/// 块级节点类型。对应 Go 的 `ast.Node.IsBlock()`，
+/// 用来判断脚注定义里要不要补缩进 padding。
 fn is_block_type(node_type: &str) -> bool {
     matches!(
         node_type,
-        "NodeParagraph"
+        "NodeDocument"
+            | "NodeParagraph"
+            | "NodeHeading"
+            | "NodeThematicBreak"
+            | "NodeBlockquote"
             | "NodeList"
             | "NodeListItem"
-            | "NodeBlockquote"
+            | "NodeHTMLBlock"
             | "NodeCodeBlock"
-            | "NodeMathBlock"
             | "NodeTable"
-            | "NodeThematicBreak"
-            | "NodeHeading"
+            | "NodeMathBlock"
+            | "NodeFootnotesDefBlock"
+            | "NodeFootnotesDef"
+            | "NodeToC"
+            | "NodeYamlFrontMatter"
+            | "NodeBlockQueryEmbed"
+            | "NodeKramdownBlockIAL"
+            | "NodeSuperBlock"
+            | "NodeGitConflict"
+            | "NodeAudio"
+            | "NodeVideo"
+            | "NodeIFrame"
+            | "NodeWidget"
+            | "NodeAttributeView"
+            | "NodeCustomBlock"
+            | "NodeCallout"
+            | "NodeTabs"
+            | "NodeTabItem"
+            | "NodeMindmap"
+            | "NodeMindmapItem"
     )
 }
 
