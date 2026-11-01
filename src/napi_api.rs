@@ -59,6 +59,17 @@ pub fn session_from_log(bytes: Buffer) -> napi::Result<String> {
     serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
 }
 
+/// 规范 JSONL 文本（未压缩，DSH 导出用的交换格式）→ 会话 JSON 文本。
+///
+/// 与 `session_from_log` 只差输入形态：那边吃多帧 zstd，这边吃 headless 的纯文本。
+/// 解析、序列化出口完全一致，所以两条输入必须产出一致的会话 JSON。
+#[napi]
+pub fn session_from_jsonl(text: String) -> napi::Result<String> {
+    let parsed = session::parse(&text).map_err(napi::Error::from_reason)?;
+    let value = serde_json::json!({ "header": parsed.header, "events": parsed.events });
+    serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
 /// 会话 JSON 文本 → .sy 文档文本。
 ///
 /// spin 为 true 时在 callout 上挂原始事件，可逐字节还原。

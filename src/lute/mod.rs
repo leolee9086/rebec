@@ -17,6 +17,7 @@ pub mod render_base;
 pub mod space;
 pub mod vditor;
 pub mod vditor_ir;
+pub mod vditor_sv;
 
 use std::collections::HashMap;
 
@@ -231,6 +232,16 @@ impl Lute {
         }
         let tree = md::parse_with(&source, &self.parse_options);
         vditor_ir::IrRenderer::new(&self.render_options).render(&tree)
+    }
+
+    /// 对应 `Md2VditorSVDOM`：markdown → Vditor 分屏预览 DOM。
+    pub fn md2vditor_sv_dom(&self, markdown: &str) -> String {
+        let mut source = markdown.to_string();
+        if !source.ends_with('\n') {
+            source.push('\n');
+        }
+        let tree = md::parse_with(&source, &self.parse_options);
+        vditor_sv::SvRenderer::new(&self.render_options).render(&tree)
     }
 
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。

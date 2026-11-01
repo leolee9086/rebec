@@ -208,21 +208,58 @@ IR/wysiwyg 代码块预览段的插入符删除。
    IR 表格单元格末尾 `<br/>`（2 条）。
 6. **SV 渲染器（Md2VditorSVDOM）完全未开始**，这是下一个大块。
 
-### SV 渲染器：已勘定的实现思路
+### SV 渲染器：源码已读完，下一轮直接开写
 
-源码 `render/vditor_sv_renderer.go`，1341 行、约 100 个函。它和前两个渲染器的架构不同：
+源码 `render/vditor_sv_renderer.go`（1341 行）。本轮已通读并摘出下面这些要点，
+**不需要再读一遍 1300 行 Go**。
 
-- 每个行内节点进入时把 `Writer` 换成一个**新 buffer**压栈，退出时把这段 buffer 包上标签再合并回上层
-  （`renderEmphasis` + `popWriteClass` + `nodeWriterStack`）；
-- 包标签的规则在 `renderClass`：**把 buffer 当 HTML 片段解析**，给每个顶层节点的 `class` 属性
-  追加类名（没有就新建），再重新序列化。还用到 `domAttrValue` / `domSetAttrValue`。
+**换行是核心概念**。`NewlineSV` 是一个字符串常量：
 
-所以直接照搬需要一个 HTML 片段解析器。但那段 HTML 是我们自己生成的，
-可以不写完整解析器：**只扫出顶层元素的开始标签，就地改它的 `class` 属性**，其余字节原样保留。
-这样既符合 `renderClass` 的语义，又避开了“解析再序列化”引入的属性顺序/自闭合差异。
+```go
+var NewlineSV = []byte(`<span data-type="newline"><br /><span style="display: none">\n</span></span>`)
+```
 
-验证方式：`renderprobe` 已经会输出 `sv` 字段（`Md2VditorSVDOM`），
-再写一个 `examples/sv_cases.rs` 就能进 2197 条判据，不需要新的基准生成器。
+`Newline()` 的语义是“如果上一次输出末尾不是 NewlineSV，就写一个”。
+所以渲染器要额外记一个 `last_out`（只保留末尾 1024 字节足够）。
+文档节点退出时会把整个 buffer 的**首尾空白 ` \t\n` 裁掉**（`bytes.Trim`）。
+
+**栈的用法**（这是和 wysiwyg/IR 最大的不同）：
+
+- `renderEmphasis / Strong / Strikethrough / Mark / Sup / Sub`：进入时换新 buffer 压栈，
+  退出时 `popWriteClass(node, class)` —— 把这段 buffer 当成 HTML 片段，
+  给每个顶层节点的 `class` 追加类名，再合并回上层；
+- `renderParagraph`：同样压栈，退出时先 `Newline()`，不在紧凑列表内还要再写一个 `NewlineSV`，
+  然后 `popWriter`（不加类）；
+- `renderBlockquote / renderCallout / renderListItem`：退出时对整段做**行前缀**处理——
+  先在最前面接一个 marker span，再把每个 `NewlineSV` 换成 `NewlineSV + marker`，
+  循环裁掉末尾多余的 `NewlineSV`，最后接一个 `Newline()` + `NewlineSV`。
+
+**marker 都用 `<span class="vditor-sv__marker[...]">标记符</span>` 的形式**，
+不是 IR 那种 `vditor-ir__marker`。常见类名：
+`vditor-sv__marker--bi`（分隔符）、`--bracket`、`--link`、`--paren`、`--brace`、
+`--title`、`--info`、`--heading`、`--strong`，以及不带后缀的 `vditor-sv__marker`。
+
+**一些反直觉的细节**（都已从源码确认）：
+
+- `renderTable` **不支持表格内的行级渲染**：直接 `r.Write(node.Tokens)` 原文，然后 `WalkSkipChildren`；
+- `renderTableCell / TableRow / TableHead` 全是空实现；
+- `renderEmoji / EmojiImg / EmojiUnicode` 都是空，只有 `EmojiAlias` 写 tokens；
+- `renderImage` 在链接引用形式（LinkType 3）下会**把父节点的括号/目标/标题子节点 Unlink 掉**；
+- `renderText` 遇到 `ParentIs(NodeTableCell)` 直接返回（因为表格走原文）；
+- `renderTaskListItemMarker` 会**改 `node.Next.Tokens`**，把前导空格去掉；
+- 代码块/数学块/YAML 的内容都是 `<span data-type="text">` 包裹，
+  换行替换成 `<span data-type="padding"></span>` + NewlineSV；
+- `renderFootnotesDef` 对块级子节点要补 `<span data-type="padding">    </span>` 缩进。
+
+**还要补读的两个函数**（在 `render/setext.go`）：
+`setextHeadingLen`、`escapeSetextHeadingMarkersInListParagraph`。
+两者在别处可能已有等价实现，写之前先查 rebec 里有没有。
+
+**`renderClass` 的实现方式**：不写完整 HTML 解析器，只扫 buffer 的**顶层元素开始标签**，
+就地给它的 `class` 属性追加类名（没有就插一个），其余字节原样保留。
+这样语义等价于 Go 的“解析→改属性→重新序列化”，又避开了属性顺序与自闭合的差异。
+
+验证：`renderprobe` 已输出 `sv` 字段，再写一个 `examples/sv_cases.rs` 就进 2197 条判据。
 
 ### 关键路径
 
