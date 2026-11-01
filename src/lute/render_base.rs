@@ -228,6 +228,18 @@ pub fn node_text(node: &Value) -> String {
     out
 }
 
+/// 对应 ast.Node.ParentIs：沿祖先链**递归**找类型，不是只看直接父节点。
+///
+/// 这个语义很容易被误当成直接父判断。比如行内数学内容在表格单元格里时，
+/// 它的直接父是 NodeInlineMath，只有沿链往上才能碰到 NodeTableCell。
+pub fn parent_is(ancestors: &[&Value], node_type: &str) -> bool {
+    ancestors
+        .iter()
+        .rev()
+        .take(128)
+        .any(|node| node.get("Type").and_then(Value::as_str) == Some(node_type))
+}
+
 /// 前一个兄弟的文本，对应 node.PreviousNodeText()。
 pub fn previous_text(previous: Option<&Value>) -> String {
     match previous {
@@ -316,11 +328,16 @@ pub fn task_list_item_checked(node: &Value) -> bool {
 }
 
 /// 这些语言不走高亮，用 div 包裹，对应 NoHighlight。
+///
+/// 注意 Lute 里是大小写敏感的完全相等比较，不是切片包含。
 pub fn no_highlight(language: &str) -> bool {
+    if language.is_empty() {
+        return false;
+    }
     matches!(
-        language.to_lowercase().as_str(),
-        "mindmap" | "mermaid" | "echarts" | "abc" | "graphviz" | "flowchart" | "markmap"
-            | "plantuml" | "smiles" | "math"
+        language,
+        "mermaid" | "echarts" | "abc" | "graphviz" | "mindmap" | "flowchart" | "plantuml"
+            | "infographic"
     )
 }
 
@@ -392,6 +409,67 @@ pub fn is_relative_path(dest: &[u8]) -> bool {
         }
     }
     true
+}
+
+/// 在字节串里找子串，对应 bytes.Index。
+pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// 对应 bytes.ReplaceAll：把 needle 全部换成 replacement。
+pub fn replace_all_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    if needle.is_empty() {
+        return haystack.to_vec();
+    }
+    let mut out = Vec::with_capacity(haystack.len());
+    let mut rest = haystack;
+    while let Some(index) = find_bytes(rest, needle) {
+        out.extend_from_slice(&rest[..index]);
+        out.extend_from_slice(replacement);
+        rest = &rest[index + needle.len()..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+/// 对应 BaseRenderer.tagSrcPath：HTML 块里 `src="…"` 后面那整段走一遍 LinkPath，
+/// 结果以 `//` 开头（协议相对地址）的补上 `https:`。
+///
+/// Go 里 `src` 取的是 `src="` 之后的**全部**内容而不是到引号为止，
+/// 再拿它去 ReplaceAll，所以实际效果就是给那个 URL 补协议头。这里照实复刻。
+pub fn tag_src_path(
+    link_base: &str,
+    link_prefix: &str,
+    caret: char,
+    tokens: &[u8],
+) -> Vec<u8> {
+    let needle = b"src=\"";
+    // Go 的写法是 `0 < srcIndex`，等于零也跳过
+    let Some(index) = find_bytes(tokens, needle) else {
+        return tokens.to_vec();
+    };
+    if index == 0 {
+        return tokens.to_vec();
+    }
+    let src = &tokens[index + needle.len()..];
+    // 插入符不算内容，见 Go 里的 bytes.ReplaceAll(src, CaretTokens, nil)
+    let mut caret_bytes = [0u8; 4];
+    let caret_str = caret.encode_utf8(&mut caret_bytes).as_bytes();
+    let src_without_caret = replace_all_bytes(src, caret_str, b"");
+    if src_without_caret.is_empty() {
+        return tokens.to_vec();
+    }
+    let target = link_path(link_base, link_prefix, src);
+    let origin = if target.starts_with(b"//") {
+        let mut next = b"https:".to_vec();
+        next.extend_from_slice(&target);
+        next
+    } else {
+        target
+    };
+    replace_all_bytes(tokens, src, &origin)
 }
 
 /// 取 NodeLinkRefDef 里第一个 NodeLink 的 NodeLinkDest 文本。
@@ -500,5 +578,153 @@ pub fn normalize_heading_id(heading: &Value) -> String {
             out.push('-');
         }
     }
+    out
+}
+
+/// 按文档顺序（DFS，enter 序）收集所有 NodeFootnotesDef，
+/// 对应 Tree.indexFootnotesDefs。
+///
+/// 渲染器自己也要按同样顺序收一份（Go 的 BaseRenderer.FootnotesDefs），
+/// 两边顺序一致是 ref 序号能对上的前提。
+pub fn collect_footnotes_defs(tree: &Value) -> Vec<Value> {
+    fn visit(node: &Value, defs: &mut Vec<Value>) {
+        if node.get("Type").and_then(Value::as_str) == Some("NodeFootnotesDef") {
+            defs.push(node.clone());
+        }
+        if let Some(children) = node.get("Children").and_then(Value::as_array) {
+            for child in children {
+                visit(child, defs);
+            }
+        }
+    }
+    let mut defs = Vec::new();
+    visit(tree, &mut defs);
+    defs
+}
+
+/// 对应 Tree.FindFootnotesDef：按标签（忽略大小写）找定义，
+/// 返回 1 基序号（就是脚注显示的数字）和定义节点。
+///
+/// 注意：Lute 在 Vditor 和 Protyle 模式下会把标签里的插入符先删掉再比。
+pub fn find_footnotes_def<'a>(
+    defs: &'a [Value],
+    label: &[u8],
+    strip_caret: bool,
+) -> Option<(usize, &'a Value)> {
+    let mut label = String::from_utf8_lossy(label).into_owned();
+    if strip_caret {
+        label = label.replace('\u{2038}', "");
+    }
+    let key = fold_key(&label);
+    let index = defs
+        .iter()
+        .position(|def| fold_key(&data_string(def)) == key)?;
+    Some((index + 1, &defs[index]))
+}
+
+/// 对应 SubStr：按字符（不是字节）截前 length 个。
+pub fn sub_str(text: &str, length: usize) -> String {
+    text.chars().take(length).collect()
+}
+
+/// 按标签去重，只保留首次出现的定义，对应 renderFootnotesDef 里那段 found 判断。
+pub fn dedup_footnotes(defs: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(defs.len());
+    let mut seen: Vec<String> = Vec::with_capacity(defs.len());
+    for def in defs {
+        let key = fold_key(&data_string(def));
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(def.clone());
+    }
+    out
+}
+
+/// 把新节点插到「最后一个最深子节点」之后，对应 Node.LastDeepestChild + InsertAfter。
+///
+/// next_sibling 为 None 时就是追加到末尾。
+fn push_after_last_deepest(node: &mut Value, child: Value) {
+    // 先看清最深那条链的路径（每层取最后一个下标）
+    let mut path: Vec<usize> = Vec::new();
+    {
+        let mut current = &*node;
+        loop {
+            let children = match current.get("Children").and_then(Value::as_array) {
+                Some(list) if !list.is_empty() => list,
+                _ => break,
+            };
+            path.push(children.len() - 1);
+            current = &children[children.len() - 1];
+        }
+    }
+    // 退回一层：真正要插入的是最深节点的父节点的 Children 末尾
+    let mut current = node;
+    if let Some((_, parents)) = path.split_last() {
+        for index in parents {
+            current = current
+                .get_mut("Children")
+                .and_then(Value::as_array_mut)
+                .expect("Children 一定存在")
+                .get_mut(*index)
+                .expect("下标来自前面的遍历");
+        }
+    }
+    // 没有子节点的定义也要能挂上回跳链接，所以这里缺 Children 就建一个
+    let list = current
+        .as_object_mut()
+        .expect("节点一定是对象")
+        .entry("Children")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    list.as_array_mut()
+        .expect("Children 一定是数组")
+        .push(child);
+}
+
+/// 造一个 NodeInlineHTML 节点，对应 ast.Node{Type: NodeInlineHTML, Tokens: …}。
+pub fn inline_html_node(html: &str) -> Value {
+    serde_json::json!({"Type": "NodeInlineHTML", "Data": html})
+}
+
+/// 对应 RenderFootnotes：把收集到的脚注定义渲染成文末的定义块。
+///
+/// 每个定义会单独起一个渲染器渲染，并在它最后插入回跳链接。
+pub fn render_footnotes_tail<F>(defs: &[Value], mut render_def: F) -> String
+where
+    F: FnMut(&Value) -> String,
+{
+    if defs.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<div class=\"footnotes-defs-div\">");
+    out.push_str("<hr class=\"footnotes-defs-hr\" />\n");
+    out.push_str("<ol class=\"footnotes-defs-ol\">");
+    for (index, def) in defs.iter().enumerate() {
+        out.push_str(&format!("<li id=\"footnotes-def-{}\">", index + 1));
+        let mut def = def.clone();
+        // 回跳链接要按引用出现顺序排在定义末尾，所以逆序插到同一位置
+        if let Some(refs) = def.get("FootnotesRefs").and_then(Value::as_array) {
+            let links: Vec<String> = refs
+                .iter()
+                .map(|item| {
+                    let id = item
+                        .get("FootnotesRefId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    format!(
+                        " <a href=\"#footnotes-ref-{id}\" class=\"vditor-footnotes__goto-ref\">↩</a>"
+                    )
+                })
+                .collect();
+            // 逆序插入到「最后一个最深子节点」之后，最终顺序就是正序
+            for link in links.iter().rev() {
+                push_after_last_deepest(&mut def, inline_html_node(link));
+            }
+        }
+        out.push_str(&render_def(&def));
+        out.push_str("</li>\n");
+    }
+    out.push_str("</ol></div>");
     out
 }

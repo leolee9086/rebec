@@ -7,6 +7,7 @@
 //! 这里要把 AST 渲染成 Vditor DOM、HTML、Markdown 等各种形状。
 
 pub mod html;
+pub mod highlight;
 pub mod node_id;
 pub mod options;
 pub mod render;

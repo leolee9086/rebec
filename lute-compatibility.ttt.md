@@ -1,0 +1,112 @@
+# rebec 完整替换 Lute 执行跟踪
+
+> 目标：完整复刻 Lute 行为，以更好的性能支撑 Vditor 和思源。公开方法与选项逐项建立来源映射；652 条 CommonMark、2197 条 Lute 用例及真实调用配置全部验证。dsh-session 解析属于 rebec；dsh-session-sy 为独立 npm 仓库，依赖可安装产物。
+> 流程：认领近期任务，读全源实现与依赖，实施并验证，记录证据后归档，再提升后续任务。持续目标 goal-255a9565-e82b-4b7b-a167-5d75cf73cef4 已激活。
+
+## 核心原则
+
+**判据顺序（2026-10-31 哥哥纠正）：Go 1.7.9 是实现参照，思源和 Vditor 都只是验证方。**
+本地模块缓存与思源内核锁定的都是 `lute@v1.7.9-0.20260926021905-c8cee1b0c658`，
+所以渲染器等价测试一律用 `tools/sycheck/renderprobe`（Go）算期望值；
+Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对齐 1.7.6 用 `align`、
+1.7.9 改成 `style`），拿它当主判据会造出假差异。
+高亮、折叠这类编译期差异也是同一个道理：Go 版的行为才是参照，
+不能因为 Vditor 那个构建关了高亮就不实现。`lute.min.js` 只用于核对 Vditor 侧的真实调用。
+
+直接按本地 Lute 源码移植，保留方法名语义；每个模块先完整梳理节点、选项、状态变更及调用链，再集中实现。差分测试验证实现，不靠反复猜测设计行为。一次处理一个文件，读后修改，确认后再处理下一文件。源侧只读。沿用已授权连续实施与代码抽离规程（思源 20261030162133-zcxvao9）。不设工期估计，不缩减总目标。
+
+验证清单：源码分支覆盖；全部配置；AST 与渲染分别对照；编辑插入符与空节点；双向及 Spin；实际依赖调用；异常单列不得算通过；性能同输入同输出范围；两个独立仓库回归及产物安装。
+
+## 近期计划
+
+- [-] P0 核心移植与接口核查：先补齐三个渲染器表格分支，修复当前 IR 插入造成的语法错误；建立全 API/调用方映射，按源码模块继续完整移植。验收：编译成功，六组现有渲染差分不退步，新增功能具有来源与边界验证。
+- [ ] P0 验证管线：修复 oracle 抛错静默通过、输出缺项默认空串等统计问题，逐项输出可追溯差异。验收：通过、差异、oracle 错误和缺失产物分开统计，真实配置与双版本依据明确。
+- [ ] P1 独立仓库集成：检查 Rust crate、二进制/NAPI 与 dsh-session-sy 依赖安装及真实思源往返。验收：两个仓库完整回归、产物可安装、写入错误可见。
+
+## 中期计划
+
+- [ ] 完整渲染与转换：SV、Format、HTML2Md、Vditor DOM 双向与 Spin、Protyle BlockDOM 全方法按依赖顺序实现并验证。
+- [ ] 全配置及全节点覆盖：CommonMark/default/extended/Vditor/思源/std、143 节点、207 方法逐项检查，不以已有测试通过替代覆盖。
+- [ ] 性能：重测解析与各转换热路径，定位重复遍历、分配与重复实现，优化后重跑行为判据。
+- [ ] 交付：核对许可证与来源、完整文档、授权范围内提交，远程仅在真实存在并明确配置时使用。
+
+## 已归档/已完成
+
+- [x] 持续目标设定与现状恢复。证据：goal 工具返回 active/armed；确认工作目录 D:/dev，rebec 有上阶段未提交的三个渲染器改动，dsh-session-sy 工作树干净。
+
+## 进度日志
+
+### 2026-10-31 深夜～11-01 凌晨：判据重建 + 渲染器大补
+
+位置：`D:/dev/rebec`、`D:/dev/dsh-session-sy/tools/sycheck/renderprobe`。
+
+意图：先建可信判据，再按类修差异。结果如下。
+
+**判据建立了**：新增 `renderprobe`（Go，在 sycheck 下），用 Go 1.7.9 算 md2html/vditor/ir/sv/json
+五个字段的期望值，三种配置 `vditor`/`siyuan`/`default`。现在差分以 `tools/jsprobe/go-default-2197.json`
+为基准（与 `Lute::new()` 同配置），脚本是 `tools/jsprobe/attribute_vs_go.cjs`，
+它会把差异按签名聚类、把缺产物单列，不再把 oracle 招错当通过。
+
+**通过数（2197 条，default 配置）**：
+
+| 渲摓器 | 起点 | 现在 | 剩余 |
+| -------- | ------ | ------ | ---- |
+| md2html  | 2049   | 2158   | 39   |
+| vditor   | 2098   | 2175   | 22   |
+| ir       | 2126   | 2182   | 15   |
+| sv       | 未实现 | 未实现 | 全部 |
+
+本轮修掉的真实缺陷（都验证过）：
+
+1. vditor 数学块缺收尾 `</div>`（10 条）。
+2. 删除线在三个渲摓器里完全没实现（HTML 用 `del`，wysiwyg 用 `s[data-marker]`，
+   IR 用 marker span + `s[data-newline]`）。
+3. `tagSrcPath` 缺失：HTML 块里 `src="//…"` 要补 `https:`。三个渲摓器都补了。
+4. wysiwyg 标题 id 用错了值：Lute 用**原始**标题 ID（带 `#`），只有为空才回退到规范化 ID。
+5. 行内代码的零宽空格：判断“父是链接”时用了 `ancestors.last()`，那是它的直接父
+   （NodeCodeSpan），应该看祖父。
+6. **脚注渲染完全没实现**：HTML 的 `sup.footnotes-ref` + 文末
+   `footnotes-defs-div`/`footnotes-defs-ol` + 回跳链接；wysiwyg 的 `li[data-type=footnotes-li]`；
+   IR 的 `div[data-type=footnotes-def]`。HTML 侧已做到逐字节一致。
+7. **代码高亮完全不实现**：新建 `src/lute/highlight.rs`，格式器（`highlight-line`/`highlight-cl`
+   行包装、chroma 自己的转义规则 `&#34;`/`&#39;`）已对齐，Fallback 词法器已接入。
+   这一项让 md2html 从 2092 升到 2150。
+8. **`ParentIs` 语义搞错了**：Lute 的 `ParentIs` 是**沿祖先链递归**找，不是只看直接父。
+   已新增 `render_base::parent_is`，修正了三处表格内行内数学的 `\|` 还原。
+   —— 这个坑值待全库排查：每个用 `ancestors.last()` 顶替 `ParentIs` 的地方都可能是错的。
+9. `NoHighlight` 列表不对：Lute 是大小写敏感的完全相等，且没有 markmap/smiles/math，
+   但有 infographic。已改。
+
+### 下一步（按差异数排序）
+
+1. **块级 IAL（KramdownBlockIAL）**：md2html ~15 条 + vditor ~10 条。
+   实测行为：`{: …}` 单独成行、前面有空行时，挂到**前一个**块上；文档开头没有前块时当普通文本。
+   注意：`lute.New()` 的 `ParseOptions.KramdownBlockIAL` 实测是 **false**，但行为上 IAL 确实被解析了，
+   **代码路径没定位到**（IALStart 和 finalParseBlockIAL 都有开关保护）。按实测行为实现，
+   待后续定位真实开关。
+2. **代码高亮的词法器**：md2html ~15 条。`highlight/lexers.rs` 现在只有 Fallback。
+   需要真分词的语言：go、java、js、html、ruby、mysql。还要实现 Go 的 `format.Source`
+   （Lute 对 go 代码块会自动 gofmt）。
+3. **代码块里的插入符 `‸`**：vditor/IR 共 ~7 条。
+4. **`not_found_render_func`**：Lute 对没有渲摓函数的节点会输出这个字面量，待确认后补上。
+5. mindmap 的 `data-code`（2 条）、IR 图片插入符（2 条）、IR emoji 零宽空格（1 条）、
+   IR 表格单元格末尾 `<br/>`（2 条）。
+6. **SV 渲摓器（Md2VditorSVDOM）完全未开始**，这是下一个大块。
+
+### 关键路径
+
+- 基准：`D:/dev/rebec/tools/jsprobe/go-default-2197.json`（用 renderprobe 生成）
+- 生成：`../dsh-session-sy/tools/sycheck/renderprobe.exe <cases> <out> default`
+- 归因：`node tools/jsprobe/attribute_vs_go.cjs --dump tools/jsprobe/diff-vs-go.json`
+- 单条 oracle：`node tools/jsprobe/oracle.cjs <file.md> [md2html|vditor|ir|sv|json]`
+                   （这个是 lute.min.js 1.7.6，只用于核对 Vditor 侧行为，不当等价判据）
+- 高亮范围：`node tools/jsprobe/scope_highlight.cjs`
+
+### 旧记录
+
+- 时间：本轮继续时；位置：D:/dev/rebec；结果：发现 vditor_ir.rs 行内数学分支被注释拼接、
+  compare_renderers.cjs 将 oracle 异常隐式算成功。
+
+## 如何维护
+
+完成项须经过进行中状态并以日期、成果文件和验证证据归档。近期任务不超过五项；完成后从中期提升。只有整体验收满足才完成持续目标。每个工作边界记时间、位置、意图、结果，详细专题放项目内文档。子任务写入范围必须独立，主任务复核最终 diff 并统一运行构建与回归。

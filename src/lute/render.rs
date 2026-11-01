@@ -1,7 +1,8 @@
 //! HTML 渲染器，逐函数对照 Lute 的 render/html_renderer.go。
 //!
-//! 判据是 Vditor 真正加载的 lute.min.js（gopherjs 编译的 JS 版）——
-//! 它和 Go 版在代码块上不同：JS 版不做语法高亮，所以这里不移植 chroma。
+//! 参照是 Go 版 Lute 1.7.9（思源内核锁定的就是它）。Vditor 内置的 lute.min.js 是
+//! gopherjs 产物，编译期就关掉了代码高亮、foldBytes 也不折叠，行为已经不同，
+//! 所以它只能用来核对 Vditor 侧的调用，不能当渲染等价测试的判据。
 //!
 //! 树用 serde_json::Value，字段名就是 Lute 的 JSON 字段名（Type / Children / Data ...）。
 
@@ -9,30 +10,63 @@ use serde_json::Value;
 
 use super::options::RenderOptions;
 use super::render_base::{
-    base64_decode, child_tokens, child_tokens_opt, data_bytes, data_string, first_child_tokens,
-    link_path, no_highlight, task_list_item_checked, Status, Writer,
+    base64_decode, child_tokens, child_tokens_opt, collect_footnotes_defs, data_bytes, data_string,
+    dedup_footnotes, find_footnotes_def, first_child_tokens, link_path, no_highlight, parent_is,
+    render_footnotes_tail, tag_src_path, task_list_item_checked, Status, Writer,
 };
 
 /// HTML 渲染器。
 pub struct HtmlRenderer<'a> {
     options: &'a RenderOptions,
     writer: Writer,
+    /// 收集到的脚注定义（文档顺序、按标签去重），对应 BaseRenderer.FootnotesDefs。
+    footnotes_defs: Vec<Value>,
+    /// 全量脚注定义（不去重），对应 Tree.indexFootnotesDefs，用于算引用序号。
+    footnote_index: Vec<Value>,
+    /// 正在渲染脚注定义内部，对应 BaseRenderer.RenderingFootnotes。
+    rendering_footnotes: bool,
 }
 
 /// 标题层级查表，对应 Lute 的 const headingLevel = " 123456"。
 const HEADING_LEVEL: &[u8] = b" 123456";
+
+/// 编辑插入符，占一个 UTF-8 字符位置。
+const CARET: char = '\u{2038}';
 
 impl<'a> HtmlRenderer<'a> {
     pub fn new(options: &'a RenderOptions) -> Self {
         Self {
             options,
             writer: Writer::new(),
+            footnotes_defs: Vec::new(),
+            footnote_index: Vec::new(),
+            rendering_footnotes: false,
         }
     }
 
-    /// 渲染整棵树，对应 HtmlRenderer.Render()。
+    /// 渲染整棵树，对应 HtmlRenderer.Render()：先渲染正文，再补文末的脚注定义块。
+    ///
+    /// 脚注定义先全树预扫一遍：引用可能出现在定义之前，
+    /// 所以不能指望遍历到那里时已经收好了。
     pub fn render(mut self, tree: &Value) -> String {
+        self.footnote_index = collect_footnotes_defs(tree);
+        self.footnotes_defs = dedup_footnotes(&self.footnote_index);
         self.walk(tree, &[], None, None);
+        // RenderFootnotes 是拼在正文后面的，不在遍历里
+        let defs = self.footnotes_defs.clone();
+        let options = self.options;
+        let tail = render_footnotes_tail(&defs, |def| {
+            let mut renderer = HtmlRenderer {
+                options,
+                writer: Writer::new(),
+                footnotes_defs: Vec::new(),
+                footnote_index: Vec::new(),
+                rendering_footnotes: true,
+            };
+            renderer.walk(def, &[], None, None);
+            renderer.writer.out
+        });
+        self.writer.out.push_str(&tail);
         self.writer.out
     }
 
@@ -130,6 +164,17 @@ impl<'a> HtmlRenderer<'a> {
                 self.tag("/strong", &[], false);
                 Status::Continue
             }
+            // 删除线：Lute 把 del 标签挂在开标记上，节点本身只管自动空格。
+            // 自动空格（TextAutoSpace）还没实现，auto_space 关闭时它本来就是空操作。
+            "NodeStrikethrough" => Status::Continue,
+            "NodeStrikethrough1OpenMarker" | "NodeStrikethrough2OpenMarker" => {
+                self.tag("del", &[], false);
+                Status::Continue
+            }
+            "NodeStrikethrough1CloseMarker" | "NodeStrikethrough2CloseMarker" => {
+                self.tag("/del", &[], false);
+                Status::Continue
+            }
             "NodeHardBreak" => {
                 self.tag("br", &[], true);
                 self.newline();
@@ -164,6 +209,13 @@ impl<'a> HtmlRenderer<'a> {
             "NodeHTMLBlock" => {
                 self.newline();
                 let tokens = data_bytes(node);
+                // 对应 renderHTML：里面的 src="…" 要走一遍 LinkPath，协议相对地址补 https:
+                let tokens = tag_src_path(
+                    &self.options.link_base,
+                    &self.options.link_prefix,
+                    CARET,
+                    &tokens,
+                );
                 self.write(&tokens);
                 self.newline();
                 Status::Continue
@@ -212,6 +264,47 @@ impl<'a> HtmlRenderer<'a> {
             | "NodeCodeBlockFenceCloseMarker" => Status::Continue,
             "NodeCodeBlockCode" => self.render_code_block_code(node, ancestors, true),
             "NodeTaskListItemMarker" => self.render_task_list_item_marker(node),
+            // 表格：table / thead / tbody / tr / th / td 各管一层
+            "NodeTable" => {
+                self.tag("table", &[], false);
+                self.newline();
+                Status::Continue
+            }
+            "NodeTableHead" => {
+                self.tag("thead", &[], false);
+                self.newline();
+                Status::Continue
+            }
+            "NodeTableRow" => {
+                self.tag("tr", &[], false);
+                self.newline();
+                Status::Continue
+            }
+            "NodeTableCell" => {
+                // 表头里的单元格用 th，正文用 td
+                let in_head = ancestors
+                    .get(ancestors.len().saturating_sub(2))
+                    .and_then(|grandparent| grandparent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableHead");
+                let tag = if in_head { "th" } else { "td" };
+                let align = node
+                    .get("TableCellAlign")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let mut attrs: Vec<(&str, String)> = Vec::new();
+                let style = match align {
+                    1 => Some("text-align: left;"),
+                    2 => Some("text-align: center;"),
+                    3 => Some("text-align: right;"),
+                    _ => None,
+                };
+                if let Some(style) = style {
+                    attrs.push(("style", style.to_string()));
+                }
+                self.tag(tag, &attrs, false);
+                Status::Continue
+            }
             // 行内数学：开始标记写成 span.language-math，内容转义，结束标记收口
             "NodeInlineMath" => Status::Continue,
             "NodeInlineMathOpenMarker" => {
@@ -224,13 +317,9 @@ impl<'a> HtmlRenderer<'a> {
             }
             "NodeInlineMathContent" => {
                 let mut tokens = data_bytes(node);
-                // 表格单元格里的 | 要还原，见 vditor#1550
-                if ancestors
-                    .last()
-                    .and_then(|parent| parent.get("Type"))
-                    .and_then(Value::as_str)
-                    == Some("NodeTableCell")
-                {
+                // 表格单元格里的 | 要还原，见 vditor#1550。
+                // 注意这里必须沿祖先链找单元格，直接父是 NodeInlineMath。
+                if parent_is(ancestors, "NodeTableCell") {
                     tokens = String::from_utf8_lossy(&tokens)
                         .replace("\\|", "|")
                         .into_bytes();
@@ -268,6 +357,17 @@ impl<'a> HtmlRenderer<'a> {
                 self.write(&tokens);
                 Status::Continue
             }
+            // 脚注：引用处写 sup；定义块和定义本身在正文里什么都不输出，
+            // 定义统一在文末的 RenderFootnotes 里出。
+            "NodeFootnotesDefBlock" => Status::Continue,
+            "NodeFootnotesDef" => {
+                if self.rendering_footnotes {
+                    Status::Continue
+                } else {
+                    Status::SkipChildren
+                }
+            }
+            "NodeFootnotesRef" => self.render_footnotes_ref(node),
             _ => Status::Continue,
         }
     }
@@ -296,11 +396,92 @@ impl<'a> HtmlRenderer<'a> {
                 self.newline();
                 Status::Continue
             }
+            // 表格收口。注意 thead 后面如果有数据行，还要补一个 tbody 开标签
+            "NodeTable" => {
+                let has_body_rows = node
+                    .get("Children")
+                    .and_then(Value::as_array)
+                    .map(|items| items.len() > 1)
+                    .unwrap_or(false);
+                if has_body_rows {
+                    self.tag("/tbody", &[], false);
+                }
+                self.newline();
+                self.tag("/table", &[], false);
+                self.newline();
+                Status::Continue
+            }
+            "NodeTableHead" => {
+                self.tag("/thead", &[], false);
+                self.newline();
+                let has_next = ancestors
+                    .last()
+                    .and_then(|parent| parent.get("Children"))
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .position(|item| std::ptr::eq(item, node))
+                            .map(|pos| pos + 1 < items.len())
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if has_next {
+                    self.tag("tbody", &[], false);
+                }
+                self.newline();
+                Status::Continue
+            }
+            "NodeTableRow" => {
+                self.tag("/tr", &[], false);
+                self.newline();
+                Status::Continue
+            }
+            "NodeTableCell" => {
+                let in_head = ancestors
+                    .get(ancestors.len().saturating_sub(2))
+                    .and_then(|grandparent| grandparent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableHead");
+                let tag = if in_head { "/th" } else { "/td" };
+                self.tag(tag, &[], false);
+                self.newline();
+                Status::Continue
+            }
             _ => Status::Continue,
         }
     }
 
     // ---------- 各节点 ----------
+
+    /// 对应 renderFootnotesRef：序号是定义在全文里的位置（1 基），不是引用出现的次序。
+    fn render_footnotes_ref(&mut self, node: &Value) -> Status {
+        let tokens = data_bytes(node);
+        let Some((index, _)) = find_footnotes_def(&self.footnote_index, &tokens, false) else {
+            // 找不到定义的引用不输出，对应 Lute 里的 `return ast.WalkContinue`
+            return Status::Continue;
+        };
+        let index_str = index.to_string();
+        let ref_id = node
+            .get("FootnotesRefId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        self.tag(
+            "sup",
+            &[
+                ("class", "footnotes-ref".to_string()),
+                ("id", format!("footnotes-ref-{ref_id}")),
+            ],
+            false,
+        );
+        let href = format!("{}#footnotes-def-{index_str}", self.options.link_base);
+        self.tag("a", &[("href", href)], false);
+        self.write_str(&index_str);
+        self.tag("/a", &[], false);
+        self.tag("/sup", &[], false);
+        Status::Continue
+    }
 
     /// 对应 renderParagraph。
     fn render_paragraph(&mut self, ancestors: &[&Value], entering: bool) -> Status {
@@ -559,10 +740,26 @@ impl<'a> HtmlRenderer<'a> {
             .unwrap_or(false);
         if !fenced {
             if entering {
-                self.write_str("<pre><code>");
                 let tokens = first_child_tokens(node);
-                let escaped = super::html::escape_html(&tokens);
-                self.write(&escaped);
+                // 缩进代码块也能高亮，没有语言信息，全靠自动识别
+                if self.options.code_syntax_highlight {
+                    let code = String::from_utf8_lossy(&tokens).into_owned();
+                    let highlighted = super::highlight::highlight(&code, "");
+                    self.tag("pre", &[], false);
+                    if highlighted.language.is_empty() {
+                        self.write_str("<code class=\"highlight-chroma\">");
+                    } else {
+                        self.write_str(&format!(
+                            "<code class=\"language-{} highlight-chroma\">",
+                            highlighted.language
+                        ));
+                    }
+                    self.write_str(&highlighted.html);
+                } else {
+                    self.write_str("<pre><code>");
+                    let escaped = super::html::escape_html(&tokens);
+                    self.write(&escaped);
+                }
                 self.write_str("</code></pre>");
                 self.newline();
                 return Status::SkipChildren;
@@ -596,6 +793,22 @@ impl<'a> HtmlRenderer<'a> {
         let pre_div = no_highlight(&language);
         if entering {
             let tokens = data_bytes(node);
+            // 开了高亮且不走 preDiv 时，整块交给高亮处理，结构完全不一样
+            if self.options.code_syntax_highlight && !pre_div {
+                let code = String::from_utf8_lossy(&tokens).into_owned();
+                let highlighted = super::highlight::highlight(&code, &language);
+                self.tag("pre", &[], false);
+                if highlighted.language.is_empty() {
+                    self.write_str("<code class=\"highlight-chroma\">");
+                } else {
+                    self.write_str(&format!(
+                        "<code class=\"language-{} highlight-chroma\">",
+                        highlighted.language
+                    ));
+                }
+                self.write_str(&highlighted.html);
+                return Status::Continue;
+            }
             // Lute 在进入这段之前就写了 <pre>（preDiv 时不写）
             if !pre_div {
                 self.tag("pre", &[], false);

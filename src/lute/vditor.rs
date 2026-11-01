@@ -10,10 +10,11 @@ use serde_json::Value;
 use super::html;
 use super::options::RenderOptions;
 use super::render_base::{
-    base64_decode, child_tokens, child_tokens_opt, collect_heading_ids, collect_link_ref_defs,
-    data_bytes, data_string, deep_child_tokens_opt, first_child_tokens, first_link_dest,
-    fold_key, heading_id_tokens, is_task_list_item, link_path, list_marker, no_highlight,
-    previous_text, trim_space, Renderer, Status, Writer,
+    base64_decode, child_tokens, child_tokens_opt, collect_footnotes_defs, collect_heading_ids,
+    collect_link_ref_defs, data_bytes, data_string, deep_child_tokens_opt, find_footnotes_def,
+    first_child_tokens, first_link_dest, fold_key, heading_id_tokens, is_task_list_item, link_path,
+    list_marker, no_highlight, node_text, previous_text, replace_all_bytes, sub_str, tag_src_path,
+    trim_space, Renderer, Status, Writer,
 };
 
 /// 插入符，对应 editor.Caret。
@@ -35,6 +36,8 @@ pub struct VditorRenderer<'a> {
     comment_depth: i32,
     /// 链接引用定义索引：label（解码后）→ (dest, title)。
     link_ref_defs: std::collections::HashMap<String, (String, String)>,
+    /// 全量脚注定义（文档顺序、不去重），对应 Tree.indexFootnotesDefs。
+    footnote_index: Vec<Value>,
 }
 
 impl<'a> Renderer for VditorRenderer<'a> {
@@ -68,6 +71,7 @@ impl<'a> VditorRenderer<'a> {
             heading_index: 0,
             comment_depth: 0,
             link_ref_defs: std::collections::HashMap::new(),
+            footnote_index: Vec::new(),
         }
     }
 
@@ -75,6 +79,7 @@ impl<'a> VditorRenderer<'a> {
     pub fn render(mut self, tree: &Value) -> String {
         self.heading_ids = collect_heading_ids(tree);
         self.link_ref_defs = collect_link_ref_defs(tree);
+        self.footnote_index = collect_footnotes_defs(tree);
         self.walk(tree, &[], None, None);
         self.writer.out
     }
@@ -181,10 +186,11 @@ impl<'a> VditorRenderer<'a> {
             }
             "NodeCodeSpanCloseMarker" => {
                 self.write_str("</code>");
-                // 父节点是链接时不补零宽空格
+                // 行内代码本身是标记的父节点，所以要看再上一层是不是链接。
+                // ancestors 不含当前节点，last() 是父（NodeCodeSpan），len-2 才是祖父。
                 let in_link = ancestors
-                    .last()
-                    .and_then(|parent| parent.get("Type"))
+                    .get(ancestors.len().saturating_sub(2))
+                    .and_then(|grandparent| grandparent.get("Type"))
                     .and_then(Value::as_str)
                     == Some("NodeLink");
                 if !in_link {
@@ -216,6 +222,20 @@ impl<'a> VditorRenderer<'a> {
             }
             "NodeStrongA6kCloseMarker" | "NodeStrongU8eCloseMarker" => {
                 self.tag("/strong", &[], false);
+                Status::Continue
+            }
+            // 删除线：标签挂在标记上，data-marker 区分单波浪线和双波浪线
+            "NodeStrikethrough" => Status::Continue,
+            "NodeStrikethrough1OpenMarker" => {
+                self.tag("s", &[("data-marker", "~".to_string())], false);
+                Status::Continue
+            }
+            "NodeStrikethrough2OpenMarker" => {
+                self.tag("s", &[("data-marker", "~~".to_string())], false);
+                Status::Continue
+            }
+            "NodeStrikethrough1CloseMarker" | "NodeStrikethrough2CloseMarker" => {
+                self.tag("/s", &[], false);
                 Status::Continue
             }
             "NodeHardBreak" => {
@@ -287,9 +307,18 @@ impl<'a> VditorRenderer<'a> {
                     let escaped = html::escape_html(trimmed);
                     self.write(&escaped);
                     self.write_str("</code></pre>");
-                    // 第二段：预览视图
+                    // 第二段：预览视图。插入符要删掉，src="…" 要走一遍 LinkPath
                     self.write_str("<pre class=\"vditor-wysiwyg__preview\" data-render=\"2\">");
-                    self.write(trimmed);
+                    let mut buffer = [0u8; 4];
+                    let caret_bytes = CARET.encode_utf8(&mut buffer).as_bytes().to_vec();
+                    let preview = replace_all_bytes(trimmed, &caret_bytes, b"");
+                    let preview = tag_src_path(
+                        &self.options.link_base,
+                        &self.options.link_prefix,
+                        CARET,
+                        &preview,
+                    );
+                    self.write(&preview);
                     self.write_str("</pre></div>");
                 }
                 Status::SkipChildren
@@ -385,6 +414,49 @@ impl<'a> VditorRenderer<'a> {
                 self.write_str("</code></pre></div>");
                 Status::Continue
             }
+            // 表格：td/th 用 align 属性，空单元格补一个空格
+            "NodeTable" => {
+                self.tag("table", &[("data-block", "0".to_string())], false);
+                Status::Continue
+            }
+            "NodeTableHead" => {
+                self.tag("thead", &[], false);
+                Status::Continue
+            }
+            "NodeTableRow" => {
+                self.tag("tr", &[], false);
+                Status::Continue
+            }
+            "NodeTableCell" => {
+                let in_head = ancestors
+                    .get(ancestors.len().saturating_sub(2))
+                    .and_then(|grandparent| grandparent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableHead");
+                let tag = if in_head { "th" } else { "td" };
+                let align = node
+                    .get("TableCellAlign")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let mut attrs: Vec<(&str, String)> = Vec::new();
+                match align {
+                    1 => attrs.push(("align", "left".to_string())),
+                    2 => attrs.push(("align", "center".to_string())),
+                    3 => attrs.push(("align", "right".to_string())),
+                    _ => {}
+                }
+                self.tag(tag, &attrs, false);
+                // 空单元格补一个空格，否则 Vditor 里点不进去
+                let has_child = node
+                    .get("Children")
+                    .and_then(Value::as_array)
+                    .map(|items| !items.is_empty())
+                    .unwrap_or(false);
+                if !has_child {
+                    self.write_byte(b' ');
+                }
+                Status::Continue
+            }
             // 行内数学：源码一段 + 预览一段，整块再包 vditor-wysiwyg__block
             "NodeInlineMath" => {
                 let before = match previous {
@@ -428,12 +500,9 @@ impl<'a> VditorRenderer<'a> {
                 );
                 self.tag("span", &[("class", "language-math".to_string())], false);
                 let mut preview = String::from_utf8_lossy(&tokens).replace(CARET, "");
-                if ancestors
-                    .last()
-                    .and_then(|parent| parent.get("Type"))
-                    .and_then(Value::as_str)
-                    == Some("NodeTableCell")
-                {
+                // 表格单元格里的 | 要还原，见 vditor#1550。
+                // 必须沿祖先链找，直接父是 NodeInlineMath。
+                if super::render_base::parent_is(ancestors, "NodeTableCell") {
                     preview = preview.replace("\\|", "|");
                 }
                 let escaped_preview = html::escape_html(preview.as_bytes());
@@ -504,6 +573,14 @@ impl<'a> VditorRenderer<'a> {
                 self.write(&tokens);
                 Status::Continue
             }
+            // 脚注：定义块用 div + ol 包，定义逐条成 li，引用处写 sup
+            "NodeFootnotesDefBlock" => {
+                self.write_str("<div data-block=\"0\" data-type=\"footnotes-block\">");
+                self.write_str("<ol data-type=\"footnotes-defs-ol\">");
+                Status::Continue
+            }
+            "NodeFootnotesDef" => self.render_footnotes_def(node, ancestors),
+            "NodeFootnotesRef" => self.render_footnotes_ref(node, previous),
             _ => Status::Continue,
         }
     }
@@ -539,14 +616,150 @@ impl<'a> VditorRenderer<'a> {
                 Status::Continue
             }
             "NodeCodeBlock" => self.render_code_block(node, ancestors, false),
+            // 数学块的外层 div 在这里收口，对应 renderMathBlock 的 exiting
+            "NodeMathBlock" => {
+                self.write_str("</div>");
+                Status::Continue
+            }
             "NodeLinkRefDefBlock" => {
                 if self.writer.disable_tags == 0 {
                     self.write_str("</div>");
                 }
                 Status::Continue
             }
+            // 表格收口，thead 后面有数据行时补 tbody
+            "NodeTable" => {
+                let has_body_rows = node
+                    .get("Children")
+                    .and_then(Value::as_array)
+                    .map(|items| items.len() > 1)
+                    .unwrap_or(false);
+                if has_body_rows {
+                    self.tag("/tbody", &[], false);
+                }
+                self.tag("/table", &[], false);
+                Status::Continue
+            }
+            "NodeTableHead" => {
+                self.tag("/thead", &[], false);
+                let has_next = ancestors
+                    .last()
+                    .and_then(|parent| parent.get("Children"))
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .position(|item| std::ptr::eq(item, node))
+                            .map(|pos| pos + 1 < items.len())
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if has_next {
+                    self.tag("tbody", &[], false);
+                }
+                Status::Continue
+            }
+            "NodeTableRow" => {
+                self.tag("/tr", &[], false);
+                Status::Continue
+            }
+            "NodeTableCell" => {
+                let in_head = ancestors
+                    .get(ancestors.len().saturating_sub(2))
+                    .and_then(|grandparent| grandparent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableHead");
+                let tag = if in_head { "/th" } else { "/td" };
+                self.tag(tag, &[], false);
+                Status::Continue
+            }
+            // 脚注定义块的收口
+            "NodeFootnotesDefBlock" => {
+                self.write_str("</ol></div>");
+                Status::Continue
+            }
             _ => Status::Continue,
         }
+    }
+
+    /// 对应 renderFootnotesDef：同标签重复定义只渲染第一条，其余的当普通块透传。
+    fn render_footnotes_def(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+        let tokens = data_string(node);
+        // 父节点是 NodeFootnotesDefBlock，看前一个兄弟是不是同名定义
+        let duplicate = ancestors
+            .last()
+            .and_then(|parent| parent.get("Children"))
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                let position = items.iter().position(|item| std::ptr::eq(item, node))?;
+                if position == 0 {
+                    return None;
+                }
+                Some(fold_key(&data_string(&items[position - 1])) == fold_key(&tokens))
+            })
+            .unwrap_or(false);
+        if duplicate {
+            return Status::Continue;
+        }
+        self.write_str(&format!(
+            "<li data-type=\"footnotes-li\" data-marker=\"{tokens}\">"
+        ));
+        // 定义内容要按渲染器自己的分发表走一遍，然后跳过默认的子节点递归
+        let mut chain: Vec<&Value> = ancestors.to_vec();
+        chain.push(node);
+        if let Some(children) = node.get("Children").and_then(Value::as_array) {
+            for (index, child) in children.iter().enumerate() {
+                let last = if index > 0 {
+                    Some(&children[index - 1])
+                } else {
+                    None
+                };
+                let follow = children.get(index + 1);
+                self.walk(child, &chain, last, follow);
+            }
+        }
+        self.write_str("</li>");
+        Status::SkipChildren
+    }
+
+    /// 对应 renderFootnotesRef：序号取定义在全文里的位置（1 基）。
+    fn render_footnotes_ref(&mut self, node: &Value, previous: Option<&Value>) -> Status {
+        let before = previous_text(previous).replace(CARET, "");
+        if before.is_empty() {
+            let mut buffer = [0u8; 4];
+            self.write_str(ZWSP.encode_utf8(&mut buffer));
+        }
+        let tokens = data_bytes(node);
+        let Some((index, def)) = find_footnotes_def(&self.footnote_index, &tokens, true) else {
+            return Status::Continue;
+        };
+        let index_str = index.to_string();
+        // aria-label 是定义正文的前 24 个字符（先转义再截）
+        let label = sub_str(&html::escape_html_str(&node_text(def)), 24);
+        let ref_label = node
+            .get("FootnotesRefLabel")
+            .and_then(Value::as_str)
+            .map(base64_decode)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        self.tag(
+            "sup",
+            &[
+                ("data-type", "footnotes-ref".to_string()),
+                ("data-footnotes-label", ref_label),
+                (
+                    "class",
+                    "vditor-tooltipped vditor-tooltipped__s".to_string(),
+                ),
+                ("aria-label", label),
+            ],
+            false,
+        );
+        self.write_str(&index_str);
+        self.write_str("</sup>");
+        let mut buffer = [0u8; 4];
+        self.write_str(ZWSP.encode_utf8(&mut buffer));
+        Status::Continue
     }
 
     // ---------- 各节点 ----------
@@ -614,14 +827,19 @@ impl<'a> VditorRenderer<'a> {
             .clamp(1, 6) as usize;
         let tag = HEADING_LEVEL[level] as char;
         if entering {
-            let id = self
-                .heading_ids
-                .get(self.heading_index)
-                .cloned()
-                .unwrap_or_default();
+            let custom = heading_id_tokens(node);
+            // Lute 这里用的是标题 ID 的原始文本（带 #），只有它为空时才回退到规范化 ID。
+            // 所以 `### foo {#bar}` 会得到 id="wysiwyg-#bar"，看着奇怪但就是这个行为。
+            let id = if custom.is_empty() {
+                self.heading_ids
+                    .get(self.heading_index)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                custom.clone()
+            };
             self.heading_index += 1;
             let mut text = format!("<h{tag} data-block=\"0\"");
-            let custom = heading_id_tokens(node);
             if self.options.heading_id && !custom.is_empty() {
                 text.push_str(&format!(" data-id=\"{}\"", custom));
             }

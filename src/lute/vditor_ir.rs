@@ -26,6 +26,8 @@ pub struct IrRenderer<'a> {
     link_ref_defs: std::collections::HashMap<String, (String, String)>,
     /// 图片渲染时把插入符从后一段文本挪到前面，标记一下让 render_text 删掉原来那个。
     skip_next_caret: bool,
+    /// 全量脚注定义（文档顺序、不去重），对应 Tree.indexFootnotesDefs。
+    footnote_index: Vec<Value>,
 }
 
 /// emoji 节点的第一个孩子的 tokens，也就是别名原文（冒号包起来的短代码）。
@@ -164,12 +166,14 @@ impl<'a> IrRenderer<'a> {
             heading_index: 0,
             link_ref_defs: std::collections::HashMap::new(),
             skip_next_caret: false,
+            footnote_index: Vec::new(),
         }
     }
 
     pub fn render(mut self, tree: &Value) -> String {
         self.heading_ids = super::render_base::collect_heading_ids(tree);
         self.link_ref_defs = super::render_base::collect_link_ref_defs(tree);
+        self.footnote_index = super::render_base::collect_footnotes_defs(tree);
         self.walk(tree, &[], None, None);
         self.writer.out
     }
@@ -223,7 +227,7 @@ impl<'a> IrRenderer<'a> {
         match node_type {
             "NodeDocument" => Status::Continue,
             "NodeParagraph" => self.render_paragraph(ancestors, true),
-            "NodeText" => self.render_text(node),
+            "NodeText" => self.render_text(node, ancestors),
             "NodeHeading" => self.render_heading(node, true),
             // IR 里 # 标记由 render_heading 自己输出，这里什么都不做
             "NodeHeadingC8hMarker" => Status::Continue,
@@ -344,6 +348,31 @@ impl<'a> IrRenderer<'a> {
             "NodeStrongU8eCloseMarker" => {
                 self.tag("/strong", &[], false);
                 self.marker_span("vditor-ir__marker--bi", "__");
+                Status::Continue
+            }
+            // 删除线：IR 里的标记符不带 --bi 后缀，单波浪线和双波浪线各一种
+            "NodeStrikethrough" => {
+                self.render_span_node(node, previous, next);
+                Status::Continue
+            }
+            "NodeStrikethrough1OpenMarker" => {
+                self.marker_span("", "~");
+                self.tag("s", &[("data-newline", "1".to_string())], false);
+                Status::Continue
+            }
+            "NodeStrikethrough1CloseMarker" => {
+                self.tag("/s", &[], false);
+                self.marker_span("", "~");
+                Status::Continue
+            }
+            "NodeStrikethrough2OpenMarker" => {
+                self.marker_span("", "~~");
+                self.tag("s", &[("data-newline", "1".to_string())], false);
+                Status::Continue
+            }
+            "NodeStrikethrough2CloseMarker" => {
+                self.tag("/s", &[], false);
+                self.marker_span("", "~~");
                 Status::Continue
             }
             "NodeHardBreak" => {
@@ -632,7 +661,55 @@ impl<'a> IrRenderer<'a> {
                 self.tag("/span", &[], false);
                 Status::Continue
             }
-            // 行内数学：$ 标记、源码段、预览段
+            // 表格：td/th 用 align 属性，空单元格补一个空格，table 带 data-type
+            "NodeTable" => {
+                self.tag(
+                    "table",
+                    &[
+                        ("data-block", "0".to_string()),
+                        ("data-type", "table".to_string()),
+                    ],
+                    false,
+                );
+                Status::Continue
+            }
+            "NodeTableHead" => {
+                self.tag("thead", &[], false);
+                Status::Continue
+            }
+            "NodeTableRow" => {
+                self.tag("tr", &[], false);
+                Status::Continue
+            }
+            "NodeTableCell" => {
+                let in_head = ancestors
+                    .get(ancestors.len().saturating_sub(2))
+                    .and_then(|grandparent| grandparent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableHead");
+                let tag = if in_head { "th" } else { "td" };
+                let align = node
+                    .get("TableCellAlign")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let mut attrs: Vec<(&str, String)> = Vec::new();
+                match align {
+                    1 => attrs.push(("align", "left".to_string())),
+                    2 => attrs.push(("align", "center".to_string())),
+                    3 => attrs.push(("align", "right".to_string())),
+                    _ => {}
+                }
+                self.tag(tag, &attrs, false);
+                let has_child = node
+                    .get("Children")
+                    .and_then(Value::as_array)
+                    .map(|items| !items.is_empty())
+                    .unwrap_or(false);
+                if !has_child {
+                    self.write_byte(b' ');
+                }
+                Status::Continue
+            }
             "NodeInlineMath" => {
                 self.render_span_node(node, previous, next);
                 Status::Continue
@@ -668,12 +745,9 @@ impl<'a> IrRenderer<'a> {
                 );
                 self.tag("span", &[("class", "language-math".to_string())], false);
                 let mut preview = String::from_utf8_lossy(&tokens).replace(CARET, "");
-                if ancestors
-                    .last()
-                    .and_then(|parent| parent.get("Type"))
-                    .and_then(Value::as_str)
-                    == Some("NodeTableCell")
-                {
+                // 表格单元格里的 | 要还原，见 vditor#1550。
+                // 必须沿祖先链找，直接父是 NodeInlineMath。
+                if super::render_base::parent_is(ancestors, "NodeTableCell") {
                     preview = preview.replace("\\|", "|");
                 }
                 let escaped_preview = html::escape_html(preview.as_bytes());
@@ -778,6 +852,13 @@ impl<'a> IrRenderer<'a> {
                 self.marker_span("", &alias_of(node));
                 Status::Continue
             }
+            // 脚注：定义块用 div 包，定义逐条成 div，引用处写 sup
+            "NodeFootnotesDefBlock" => {
+                self.write_str("<div data-block=\"0\" data-type=\"footnotes-block\">");
+                Status::Continue
+            }
+            "NodeFootnotesDef" => self.render_footnotes_def(node, ancestors),
+            "NodeFootnotesRef" => self.render_footnotes_ref(node, previous),
             _ => Status::Continue,
         }
     }
@@ -798,12 +879,59 @@ impl<'a> IrRenderer<'a> {
             "NodeList" => self.render_list(node, false),
             "NodeListItem" => self.render_list_item(node, false),
             "NodeEmphasis" | "NodeStrong" | "NodeLink" | "NodeCodeSpan" | "NodeBackslash"
-            | "NodeEmoji" | "NodeInlineMath" => {
+            | "NodeEmoji" | "NodeInlineMath" | "NodeStrikethrough" => {
                 self.tag("/span", &[], false);
                 Status::Continue
             }
             "NodeMathBlock" => {
                 self.write_str("</div>");
+                Status::Continue
+            }
+            "NodeTable" => {
+                let children = node.get("Children").and_then(Value::as_array);
+                if children
+                    .map(|items| items.len() > 1)
+                    .unwrap_or(false)
+                {
+                    self.tag("/tbody", &[], false);
+                }
+                self.tag("/table", &[], false);
+                Status::Continue
+            }
+            "NodeTableHead" => {
+                self.tag("/thead", &[], false);
+                let has_next = ancestors
+                    .last()
+                    .and_then(|parent| parent.get("Children"))
+                    .and_then(Value::as_array)
+                    .and_then(|items| {
+                        items.iter().position(|item| std::ptr::eq(item, node))
+                    })
+                    .map(|position| {
+                        ancestors
+                            .last()
+                            .and_then(|parent| parent.get("Children"))
+                            .and_then(Value::as_array)
+                            .map(|items| position + 1 < items.len())
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if has_next {
+                    self.tag("tbody", &[], false);
+                }
+                Status::Continue
+            }
+            "NodeTableRow" => {
+                self.tag("/tr", &[], false);
+                Status::Continue
+            }
+            "NodeTableCell" => {
+                let in_head = ancestors
+                    .get(ancestors.len().saturating_sub(2))
+                    .and_then(|grandparent| grandparent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeTableHead");
+                self.tag(if in_head { "/th" } else { "/td" }, &[], false);
                 Status::Continue
             }
             "NodeImage" => self.render_image(node, None, None, false),
@@ -819,8 +947,92 @@ impl<'a> IrRenderer<'a> {
                 self.write_str("</div>");
                 Status::Continue
             }
+            // 脚注定义块的收口
+            "NodeFootnotesDefBlock" => {
+                self.write_str("</div>");
+                Status::Continue
+            }
             _ => Status::Continue,
         }
+    }
+
+    /// 对应 renderFootnotesDef：定义以 `[标签]: ` 开头，内容按正常节点渲染。
+    fn render_footnotes_def(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+        self.write_str("<div data-type=\"footnotes-def\">");
+        self.write_str(&format!("[{}]: ", data_string(node)));
+        // 定义内容要按渲染器自己的分发表走一遍，然后跳过默认的子节点递归
+        let mut chain: Vec<&Value> = ancestors.to_vec();
+        chain.push(node);
+        if let Some(children) = node.get("Children").and_then(Value::as_array) {
+            for (index, child) in children.iter().enumerate() {
+                let last = if index > 0 {
+                    Some(&children[index - 1])
+                } else {
+                    None
+                };
+                let follow = children.get(index + 1);
+                self.walk(child, &chain, last, follow);
+            }
+        }
+        self.write_str("</div>");
+        Status::SkipChildren
+    }
+
+    /// 对应 renderFootnotesRef：IR 里要把 `[标签]` 这些标记符也画出来。
+    fn render_footnotes_ref(&mut self, node: &Value, previous: Option<&Value>) -> Status {
+        let before = previous_ir_text(previous).replace(CARET, "");
+        if before.is_empty() {
+            self.write_str(&ZWSP.to_string());
+        }
+        let tokens = data_bytes(node);
+        let Some((index, def)) = super::render_base::find_footnotes_def(
+            &self.footnote_index,
+            &tokens,
+            true,
+        ) else {
+            return Status::Continue;
+        };
+        let index_str = index.to_string();
+        let label = super::render_base::sub_str(&html::escape_html_str(&node_text(def)), 24);
+        let ref_label = node
+            .get("FootnotesRefLabel")
+            .and_then(Value::as_str)
+            .map(base64_decode)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        // 插入符在节点自身文本里时整块展开
+        let expand = String::from_utf8_lossy(&tokens).contains(CARET);
+        let class = if expand {
+            "vditor-ir__node vditor-ir__node--expand vditor-tooltipped vditor-tooltipped__s"
+        } else {
+            "vditor-ir__node vditor-tooltipped vditor-tooltipped__s"
+        };
+        self.tag(
+            "sup",
+            &[
+                ("data-type", "footnotes-ref".to_string()),
+                ("class", class.to_string()),
+                ("aria-label", label),
+                ("data-footnotes-label", ref_label),
+            ],
+            false,
+        );
+        self.marker_span("vditor-ir__marker--bracket", "[");
+        self.marker_span("vditor-ir__marker--link", &String::from_utf8_lossy(&tokens));
+        self.tag(
+            "span",
+            &[
+                ("class", "vditor-ir__marker--hide".to_string()),
+                ("data-render", "1".to_string()),
+            ],
+            false,
+        );
+        self.write_str(&index_str);
+        self.tag("/span", &[], false);
+        self.marker_span("vditor-ir__marker--bracket", "]");
+        self.write_str("</sup>");
+        self.write_str(&ZWSP.to_string());
+        Status::Continue
     }
 
     // ---------- 各节点 ----------
@@ -847,8 +1059,20 @@ impl<'a> IrRenderer<'a> {
         Status::Continue
     }
 
-    fn render_text(&mut self, node: &Value) -> Status {
+    fn render_text(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
+        let is_empty_table_caret = ancestors.last().is_some_and(|parent| {
+            parent.get("Type").and_then(Value::as_str) == Some("NodeTableCell")
+                && parent
+                    .get("Children")
+                    .and_then(Value::as_array)
+                    .and_then(|children| children.first())
+                    .is_some_and(|first| std::ptr::eq(first, node))
+                && data_bytes(node) == CARET.to_string().as_bytes()
+        });
         let mut tokens = data_bytes(node);
+        if is_empty_table_caret {
+            tokens.push(b' ');
+        }
         // 图片把插入符挪到前面去了，这里要把它从开头删掉
         if self.skip_next_caret {
             self.skip_next_caret = false;
@@ -1121,7 +1345,17 @@ impl<'a> IrRenderer<'a> {
         self.write(&escaped);
         self.write_str("</code></pre>");
         self.write_str("<pre class=\"vditor-ir__preview\" data-render=\"2\">");
-        self.write(&trimmed);
+        // 预览段要先把插入符删掉，再走一遍 tagSrcPath
+        let mut buffer = [0u8; 4];
+        let caret_bytes = CARET.encode_utf8(&mut buffer).as_bytes().to_vec();
+        let preview = super::render_base::replace_all_bytes(&trimmed, &caret_bytes, b"");
+        let preview = super::render_base::tag_src_path(
+            &self.options.link_base,
+            &self.options.link_prefix,
+            CARET,
+            &preview,
+        );
+        self.write(&preview);
         self.write_str("</pre></div>");
         Status::SkipChildren
     }

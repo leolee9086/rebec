@@ -1,0 +1,1 @@
+[{"example":1,"section":"p","file":"p","markdown":"foo\n\n{: id=\"x\"}\n\nbar\n"},{"example":2,"section":"p","file":"p","markdown":"foo\n{: id=\"x\"}\n"},{"example":3,"section":"p","file":"p","markdown":"foo\n{: id=\"x\"}\nbar\n"},{"example":4,"section":"p","file":"p","markdown":"{: id=\"x\"}\n\nfoo\n"}]
