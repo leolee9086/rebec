@@ -1469,6 +1469,22 @@ impl<'a> IrRenderer<'a> {
                 || trimmed.eq_ignore_ascii_case(b"<br />"))
         {
             self.tag("br", &[], true);
+            // 对应 ensureVditorTableCellBrPlaceholder：
+            // 单元格末尾的 <br> 要再补一个占位，否则转回 Markdown 时会被丢掉。
+            // 判据是“它后面没有真正的内容”（只跳过后面的空白文本）。
+            if let Some(parent) = ancestors.last() {
+                if let Some(siblings) = parent.get("Children").and_then(Value::as_array) {
+                    if let Some(position) = siblings.iter().position(|item| std::ptr::eq(item, node)) {
+                        let rest_is_blank = siblings[position + 1..].iter().all(|item| {
+                            item.get("Type").and_then(Value::as_str) == Some("NodeText")
+                                && trim_space(&data_bytes(item)).is_empty()
+                        });
+                        if rest_is_blank {
+                            self.tag("br", &[], true);
+                        }
+                    }
+                }
+            }
             return;
         }
 
@@ -1598,11 +1614,23 @@ impl<'a> IrRenderer<'a> {
         let language = info.split(' ').next().unwrap_or("").to_string();
         let tokens = data_bytes(node);
         let code_is_empty = tokens.is_empty() || tokens == CARET.to_string().into_bytes();
+        // 脑图：把列表原文转成 ECharts 树图 JSON 塞进 data-code
+        let data_code = if language == "mindmap" {
+            Some(super::mindmap::echarts_mindmap(
+                &String::from_utf8_lossy(&tokens).into_owned(),
+            ))
+        } else {
+            None
+        };
         self.write_str("<pre class=\"vditor-ir__marker--pre vditor-ir__marker\">");
         if language.is_empty() {
             self.write_str("<code>");
         } else {
-            self.write_str(&format!("<code class=\"language-{language}\">"));
+            self.write_str(&format!("<code class=\"language-{language}\""));
+            if let Some(code) = &data_code {
+                self.write_str(&format!(" data-code=\"{code}\""));
+            }
+            self.write_str(">");
         }
         if code_is_empty {
             self.write_str(FRONT_END_CARET);
@@ -1615,10 +1643,17 @@ impl<'a> IrRenderer<'a> {
         self.write_str("</code></pre>");
         if self.options.vditor_code_block_preview {
             self.write_str("<pre class=\"vditor-ir__preview\" data-render=\"2\">");
+            // 不走高亮的语言（mindmap 等）用 div，而不是 code
+            let pre_div = super::render_base::no_highlight(&language);
+            let tag = if pre_div { "div" } else { "code" };
             if language.is_empty() {
                 self.write_str("<code>");
             } else {
-                self.write_str(&format!("<code class=\"language-{language}\">"));
+                self.write_str(&format!("<{tag} class=\"language-{language}\""));
+                if let Some(code) = &data_code {
+                    self.write_str(&format!(" data-code=\"{code}\""));
+                }
+                self.write_str(">");
             }
             // 预览段要把插入符删掉，源码段保留
             let mut buffer = [0u8; 4];
@@ -1626,7 +1661,7 @@ impl<'a> IrRenderer<'a> {
             let preview = super::render_base::replace_all_bytes(&tokens, &caret_bytes, b"");
             let escaped = html::escape_html(&preview);
             self.write(&escaped);
-            self.write_str("</code></pre>");
+            self.write_str(&format!("</{tag}></pre>"));
         }
         Status::Continue
     }

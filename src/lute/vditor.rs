@@ -1155,11 +1155,16 @@ impl<'a> VditorRenderer<'a> {
             info
         };
         let language = info.split(' ').next().unwrap_or("").to_string();
+        let tokens = data_bytes(node);
         let mut attrs: Vec<(&str, String)> = Vec::new();
         if !language.is_empty() {
             attrs.push(("class", format!("language-{language}")));
         }
-        let tokens = data_bytes(node);
+        // 脑图：把列表原文转成 ECharts 树图 JSON 塞进 data-code
+        if language == "mindmap" {
+            let code = String::from_utf8_lossy(&tokens).into_owned();
+            attrs.push(("data-code", super::mindmap::echarts_mindmap(&code)));
+        }
         let code_len = tokens.len();
         let code_is_empty = code_len < 1 || tokens == CARET.to_string().into_bytes();
 

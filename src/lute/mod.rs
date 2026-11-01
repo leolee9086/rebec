@@ -8,6 +8,7 @@
 
 pub mod html;
 pub mod highlight;
+pub mod mindmap;
 pub mod node_id;
 pub mod options;
 pub mod registered;
