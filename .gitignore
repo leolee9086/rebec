@@ -14,6 +14,8 @@ node_modules/
 tools/jsprobe/_t.md
 tools/jsprobe/_t.json
 tools/jsprobe/_out.json
+tools/jsprobe/_noial.json
+tools/jsprobe/_registered.json
 
 # 归因脚本导出的全量差异清单（体积大、可重生）
 tools/jsprobe/diff-*.json
