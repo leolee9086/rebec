@@ -6,7 +6,8 @@
 //!
 //! 两个入口：
 //!   - read()：整份读进内存，给 CLI / 一次性转换用；
-//!   - scan()：从字节偏移续读一批事件，给索引这类"只要窗口"的消费者用（内存与日志长度无关）。
+//!   - scan()：从字节偏移上一批一批地续读，给索引这类"只要窗口"的消费者用。
+//!     scan 每次只读到凑够 limit 条事件为止，不会把剩余文件全读进来。
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -15,6 +16,9 @@ use serde_json::Value;
 
 /// zstd 帧魔数 0xFD2FB528 的小端字节序。
 const FRAME_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
+/// 一次续读的字节块大小。比多数帧大，又不会为小帧撑出过多缓冲。
+const READ_CHUNK: usize = 1 << 20;
 
 /// 一份会话：头 + 按序事件，全部保留原始 JSON。
 pub struct Session {
@@ -53,10 +57,6 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
     Ok(out)
 }
-
-// ---------------------------------------------------------------------------
-// 帧结构扫描
-// ---------------------------------------------------------------------------
 
 /// 按 zstd 帧头结构推进，找出完整的帧区间 [start, end)。
 ///
@@ -142,10 +142,6 @@ fn decompress_frame(frame: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// 流式窗口扫描
-// ---------------------------------------------------------------------------
-
 /// 一次扫描窗口的结果。
 pub struct ScanWindow {
     /// 会话头；只有从 0 开始扫时才拿得到。
@@ -154,19 +150,55 @@ pub struct ScanWindow {
     pub events: Vec<Value>,
     /// 下次续读的字节偏移：最后一个完整帧的末尾。
     pub next_offset: u64,
-    /// 本窗口是否已经扫到文件尾且没有更多内容。
+    /// 本窗口是否已经扫到文件尾（或只剩不完整的 append）。
     pub done: bool,
-    /// 文件尾有不完整的帧（写入中的 append），本次不处理。
+    /// 文件尾有不完整的帧或半行（写入中的 append），本次不处理。
     pub torn: bool,
+}
+
+/// 处理一个帧的明文：按换行切行、解析 JSON、按 header/事件归类。
+///
+/// 返回本帧剩余的不完整行（跨帧延续），由调用方带进下一帧。
+fn consume_plaintext(
+    plain: Vec<u8>,
+    line_buffer: &mut Vec<u8>,
+    header: &mut Option<Value>,
+    events: &mut Vec<Value>,
+    first_line_is_header: bool,
+) -> Result<(), String> {
+    let chunk: Vec<u8> = if line_buffer.is_empty() {
+        plain
+    } else {
+        let mut merged = std::mem::take(line_buffer);
+        merged.extend_from_slice(&plain);
+        merged
+    };
+    let mut from = 0usize;
+    while let Some(newline) = chunk[from..].iter().position(|byte| *byte == b'\n') {
+        let line = &chunk[from..from + newline];
+        from += newline + 1;
+        if line.is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_slice(line)
+            .map_err(|error| format!("事件行不是合法 JSON: {error}"))?;
+        if header.is_none() && first_line_is_header {
+            *header = Some(value);
+            continue;
+        }
+        events.push(value);
+    }
+    *line_buffer = chunk[from..].to_vec();
+    Ok(())
 }
 
 /// 从字节偏移续读一批事件。
 ///
-/// 每次只保留窗口内的事件，其余行解析完就丢，所以进程内存与会话总长度无关。
-/// 窗口只在帧边界处收口：一帧内的行全部处理完，避免"读到一半停下"导致下次漏事件。
+/// 每次只读到凑够 limit 条事件为止（一帧超限时整帧读完再收口），
+/// 所以读取量与窗口大小成正比，与会话总长度无关。
 ///
-/// 参数 path 是日志绝对路径；from_offset 必须是帧边界（0 表示从头）；
-/// limit 是期望的事件上限，一帧超限时整帧返回，所以实际可能略多。
+/// 参数 path 是日志绝对路径；from_offset 必须是上次返回的 next_offset（0 表示从头）；
+/// limit 是期望的事件上限。下一个窗口从返回的 next_offset 继续。
 pub fn scan(path: &str, from_offset: u64, limit: usize) -> Result<ScanWindow, String> {
     let mut file = File::open(path).map_err(|error| format!("打开 {path} 失败: {error}"))?;
     let total = file
@@ -178,55 +210,72 @@ pub fn scan(path: &str, from_offset: u64, limit: usize) -> Result<ScanWindow, St
     }
     file.seek(SeekFrom::Start(from_offset))
         .map_err(|error| format!("{path}: 定位到 {from_offset} 失败: {error}"))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| format!("{path} 读取失败: {error}"))?;
 
-    let (frames, torn_start) = frame_ranges(&bytes)?;
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut cursor: usize = 0;
+    let mut base: u64 = from_offset;
+    let mut eof = false;
     let mut header: Option<Value> = None;
     let mut events: Vec<Value> = Vec::new();
-    let mut next_offset = from_offset;
     let mut line_buffer: Vec<u8> = Vec::new();
 
-    for (start, end) in frames {
-        let plain = decompress_frame(&bytes[start..end])?;
-        let chunk: Vec<u8> = if line_buffer.is_empty() {
-            plain
-        } else {
-            let mut merged = std::mem::take(&mut line_buffer);
-            merged.extend_from_slice(&plain);
-            merged
-        };
-        let mut from = 0usize;
-        while let Some(newline) = chunk[from..].iter().position(|byte| *byte == b'\n') {
-            let line = &chunk[from..from + newline];
-            from += newline + 1;
-            if line.is_empty() {
-                continue;
+    loop {
+        if !eof {
+            let mut chunk = vec![0u8; READ_CHUNK];
+            let read = file
+                .read(&mut chunk)
+                .map_err(|error| format!("{path} 读取失败: {error}"))?;
+            if read == 0 {
+                eof = true;
+            } else {
+                buffer.extend_from_slice(&chunk[..read]);
             }
-            let value: Value = serde_json::from_slice(line)
-                .map_err(|error| format!("第 {} 行不是合法 JSON: {error}", events.len() + 1))?;
-            if header.is_none() && from_offset == 0 && events.is_empty() {
-                header = Some(value);
-                continue;
-            }
-            events.push(value);
         }
-        line_buffer = chunk[from..].to_vec();
-        next_offset = from_offset + end as u64;
-        if events.len() >= limit {
-            break;
+
+        // frames 的偏移是相对 scan_base 的:循环内 cursor 会前进,不能拿它当基准。
+        let scan_base = cursor;
+        let (frames, torn_at) = frame_ranges(&buffer[scan_base..])?;
+        for (start, end) in frames {
+            let abs_start = scan_base + start;
+            let abs_end = scan_base + end;
+            let plain = decompress_frame(&buffer[abs_start..abs_end])?;
+            consume_plaintext(
+                plain,
+                &mut line_buffer,
+                &mut header,
+                &mut events,
+                from_offset == 0 && base == 0 && cursor == 0,
+            )?;
+            cursor = abs_end;
+            if events.len() >= limit {
+                let next = base + cursor as u64;
+                return Ok(ScanWindow {
+                    header,
+                    events,
+                    next_offset: next,
+                    done: next >= total && torn_at.is_none(),
+                    torn: torn_at.is_some(),
+                });
+            }
+        }
+
+        if eof {
+            let next = base + cursor as u64;
+            return Ok(ScanWindow {
+                header,
+                events,
+                next_offset: next,
+                done: true,
+                torn: torn_at.is_some() || !line_buffer.is_empty(),
+            });
+        }
+
+        if cursor > 0 {
+            buffer.drain(..cursor);
+            base += cursor as u64;
+            cursor = 0;
         }
     }
-
-    let reached_end = next_offset >= total;
-    Ok(ScanWindow {
-        header,
-        events,
-        next_offset,
-        done: reached_end || torn_start.is_some(),
-        torn: torn_start.is_some(),
-    })
 }
 
 /// 逐行解析 JSONL：第一行是头，其余是事件。

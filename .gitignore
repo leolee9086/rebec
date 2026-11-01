@@ -15,3 +15,6 @@ tools/jsprobe/_*.json
 
 # 归因脚本导出的全量差异清单（体积大、可重生）
 tools/jsprobe/diff-*.json
+
+# Go 基准（43 MB，随时可用 renderprobe 重生）
+tools/jsprobe/go-default-2197.json
