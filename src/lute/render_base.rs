@@ -253,8 +253,19 @@ pub fn node_text(node: &Value) -> String {
     fn visit(node: &Value, out: &mut String) {
         let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
         match node_type {
-            "NodeText" | "NodeLinkText" | "NodeCodeSpanContent" | "NodeEmojiUnicode" => {
+            // 严格跟着 ast.Node.Text() 的类型表，不多不少。
+            // 特别注意：不包含 NodeEmojiAlias / NodeEmojiUnicode，
+            // 所以两个 emoji 相邻时 PreviousNodeText 是空的，会补零宽空格。
+            "NodeText" | "NodeLinkText" | "NodeBlockRefText" | "NodeBlockRefDynamicText"
+            | "NodeFileAnnotationRefText" | "NodeFootnotesRef" => {
                 out.push_str(node.get("Data").and_then(Value::as_str).unwrap_or(""));
+            }
+            "NodeTextMark" => {
+                out.push_str(
+                    node.get("TextMarkTextContent")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                );
             }
             _ => {}
         }

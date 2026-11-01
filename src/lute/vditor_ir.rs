@@ -840,7 +840,10 @@ impl<'a> IrRenderer<'a> {
             }
             // emoji 容器：前面没有文本时先补一个零宽空格，然后包一层 span
             "NodeEmoji" => {
-                let before = previous_ir_text(previous).replace(CARET, "");
+                // Lute 用的是 node.PreviousNodeText()，那是 ast 层的 Text()，
+                // 不包含 emoji 别名。所以“前一个兄弟也是 emoji”时它算出来是空的，
+                // 会照样补零宽空格——这里要用 previous_text 而不是 ir_text。
+                let before = super::render_base::previous_text(previous).replace(CARET, "");
                 if before.is_empty() {
                     self.write_str(&ZWSP.to_string());
                 }
