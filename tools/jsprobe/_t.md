@@ -1,22 +1,2 @@
-```
-abc
-```
-
-```
-abc
-def
-```
-
-```
-
-```
-
-    indented
-
-```foo
-x<y
-```
-
-```foo
-
-```
+> [!NOTE] t
+> foo
