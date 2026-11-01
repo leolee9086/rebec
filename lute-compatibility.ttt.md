@@ -55,7 +55,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | vditor   | 2098   | 2197   | 0    |
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
-| format   | 0      | 1986   | 210  |
+| format   | 0      | 2109   | 87   |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -140,14 +140,15 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 实现顺序按两个使用方的需要排：`VditorDOM2Md`（Vditor 的 getValue）、`SpinVditorDOM`（编辑态）、
 `Format`、`HTML2Md`，最后是思源的 BlockDOM。每个都要先读完整 Go 源码再写，不猜。
 
-### Format 渲染器：1986/2196
+### Format 渲染器：2109/2196
 
 `src/lute/format.rs` 已实现的：文档/段落/文本、标题（含 setext 与 ID）、列表与列表项、
 引用块、代码块与行内代码、数学块与行内数学、链接族（引用式自己拼 label）、
 强调族标记、HTML 块与行内 HTML、HTML 实体、反斜杠、emoji 别名、分隔线、换行。
 
-**已知没实现**：表格、脚注、块级与行内 IAL、TextMark、emoji 图片、YAML 头、Toc、
-自定义块。这些就是剩下 210 条的来源。
+**已知没实现**：脚注、块级与行内 IAL、TextMark、emoji 图片、YAML 头、Toc、自定义块。
+剩下 87 条里，最大的一组是「列表项里的引用块末尾少一行 >」（共几十条），
+其余零散在脚注、IAL、TextMark 上。
 
 **一个还没查清的细节：引用块末尾的 `>`。**
 
