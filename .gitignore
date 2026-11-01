@@ -10,12 +10,8 @@ node_modules/
 # 临时用例文件（单条调试用）
 .tmp-*.json
 
-# 临时探针输入输出：随时可重生，不进仓库
-tools/jsprobe/_t.md
-tools/jsprobe/_t.json
-tools/jsprobe/_out.json
-tools/jsprobe/_noial.json
-tools/jsprobe/_registered.json
+# 临时探针输入输出：随时可重生，不进仓库（下划线开头的 json 都是临时产物）
+tools/jsprobe/_*.json
 
 # 归因脚本导出的全量差异清单（体积大、可重生）
 tools/jsprobe/diff-*.json
