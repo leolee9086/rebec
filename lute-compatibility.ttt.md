@@ -208,6 +208,22 @@ IR/wysiwyg 代码块预览段的插入符删除。
    IR 表格单元格末尾 `<br/>`（2 条）。
 6. **SV 渲染器（Md2VditorSVDOM）完全未开始**，这是下一个大块。
 
+### SV 渲染器：已勘定的实现思路
+
+源码 `render/vditor_sv_renderer.go`，1341 行、约 100 个函。它和前两个渲染器的架构不同：
+
+- 每个行内节点进入时把 `Writer` 换成一个**新 buffer**压栈，退出时把这段 buffer 包上标签再合并回上层
+  （`renderEmphasis` + `popWriteClass` + `nodeWriterStack`）；
+- 包标签的规则在 `renderClass`：**把 buffer 当 HTML 片段解析**，给每个顶层节点的 `class` 属性
+  追加类名（没有就新建），再重新序列化。还用到 `domAttrValue` / `domSetAttrValue`。
+
+所以直接照搬需要一个 HTML 片段解析器。但那段 HTML 是我们自己生成的，
+可以不写完整解析器：**只扫出顶层元素的开始标签，就地改它的 `class` 属性**，其余字节原样保留。
+这样既符合 `renderClass` 的语义，又避开了“解析再序列化”引入的属性顺序/自闭合差异。
+
+验证方式：`renderprobe` 已经会输出 `sv` 字段（`Md2VditorSVDOM`），
+再写一个 `examples/sv_cases.rs` 就能进 2197 条判据，不需要新的基准生成器。
+
 ### 关键路径
 
 - 基准：`D:/dev/rebec/tools/jsprobe/go-default-2197.json`（用 renderprobe 生成）
