@@ -1611,9 +1611,10 @@ impl<'a> IrRenderer<'a> {
             .unwrap_or_default();
         let info = String::from_utf8_lossy(&info).into_owned();
         // Lute 先把 CodeBlockInfo 里的插入符删掉再取语言，
-        // 所以 ```‸ 这种情况语言是空的。
+        // 所以 ```‸ 这种情况语言是空的；caretInInfo 还会抑制空代码块的 <wbr>。
         let mut caret_buffer = [0u8; 4];
         let caret_bytes = CARET.encode_utf8(&mut caret_buffer).as_bytes().to_vec();
+        let caret_in_info = info.contains(CARET);
         let info = String::from_utf8_lossy(&super::render_base::replace_all_bytes(
             info.as_bytes(),
             &caret_bytes,
@@ -1642,7 +1643,10 @@ impl<'a> IrRenderer<'a> {
             self.write_str(">");
         }
         if code_is_empty {
-            self.write_str(FRONT_END_CARET);
+            // 插入符已经在 info 里的时候不再补 <wbr>，否则会多一个
+            if !caret_in_info {
+                self.write_str(FRONT_END_CARET);
+            }
             self.write_byte(b'\n');
         } else {
             let escaped = html::escape_html(&tokens);

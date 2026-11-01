@@ -406,11 +406,17 @@ impl<'a> VditorRenderer<'a> {
             }
             "NodeYamlFrontMatterContent" => {
                 let tokens = data_bytes(node);
-                if tokens.is_empty() {
+                let preview = trim_space(&tokens);
+                // Lute 的判空：去掉首尾空白后长度为 0，或者内容恰好就是一个插入符。
+                // 注意长度拿的是 preview、字符串比的却是没 trim 的 tokens，照抄。
+                let caret_bytes = CARET.to_string().into_bytes();
+                let code_is_empty = preview.is_empty()
+                    || (preview.len() == caret_bytes.len() && tokens == caret_bytes);
+                if code_is_empty {
                     self.write_str(FRONT_END_CARET);
                     self.write_byte(b'\n');
                 } else {
-                    let escaped = html::escape_html(&tokens);
+                    let escaped = html::escape_html(&preview);
                     self.write(&escaped);
                 }
                 Status::Continue
