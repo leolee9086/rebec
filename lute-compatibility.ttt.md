@@ -51,10 +51,19 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 
 | 渲摓器 | 起点 | 现在 | 剩余 |
 | -------- | ------ | ------ | ---- |
-| md2html  | 2049   | 2158   | 39   |
-| vditor   | 2098   | 2175   | 22   |
-| ir       | 2126   | 2182   | 15   |
+| md2html  | 2049   | 2159   | 38   |
+| vditor   | 2098   | 2182   | 15   |
+| ir       | 2126   | 2189   | 8    |
 | sv       | 未实现 | 未实现 | 全部 |
+
+还有一条结构性的改善：新增 `src/lute/registered.rs`（由 `tools/jsprobe/gen_registered.cjs`
+从 Go 源码机械生成），里面是三个渲摓器各自登记过的节点类型清单。
+三个渲摓器的兜底分支从“默默跳过”改成 `render_default`：
+**没登记的类型就输出 Lute 那句 `not found render function for node […]`，进、出各一次。**
+以后再有“节点被默默丢掉”的问题，会直接体现在差分里，而不是靠人肉盯。
+
+后来又修了：表格单元格的 span IAL（HTML 用 `style`，含 `appendTableCellAlignStyle` 的合并规则）、
+IR/wysiwyg 代码块预览段的插入符删除。
 
 本轮修掉的真实缺陷（都验证过）：
 
