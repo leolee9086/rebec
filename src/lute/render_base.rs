@@ -678,6 +678,39 @@ pub fn sub_str(text: &str, length: usize) -> String {
     text.chars().take(length).collect()
 }
 
+/// 对应 setextHeadingLen：按最后一行的显示宽度算（非 ASCII 算 2），空则 3。
+///
+/// IR 和 SV 两个渲染器都要用它算 setext 标题下面那条线要画多长。
+pub fn setext_heading_len(node: &Value) -> usize {
+    fn visit(node: &Value, out: &mut String) {
+        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        if node_type == "NodeText" || node_type == "NodeLinkText" || node_type == "NodeSoftBreak" {
+            out.push_str(node.get("Data").and_then(Value::as_str).unwrap_or(""));
+        }
+        if let Some(children) = node.get("Children").and_then(Value::as_array) {
+            for child in children {
+                visit(child, out);
+            }
+        }
+    }
+    let mut content = String::new();
+    visit(node, &mut content);
+    let content = content.replace('\u{2038}', "");
+    let last_line = content.split('\n').next_back().unwrap_or("");
+    let mut len = 0usize;
+    for ch in last_line.chars() {
+        if ch.len_utf8() > 1 {
+            len += 2;
+        } else {
+            len += 1;
+        }
+    }
+    if len == 0 {
+        len = 3;
+    }
+    len
+}
+
 /// 按标签去重，只保留首次出现的定义，对应 renderFootnotesDef 里那段 found 判断。
 pub fn dedup_footnotes(defs: &[Value]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::with_capacity(defs.len());

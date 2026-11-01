@@ -107,37 +107,6 @@ fn ir_text(node: &Value) -> String {
     out
 }
 
-/// 对应 setextHeadingLen：按最后一行的显示宽度算（非 ASCII 算 2），空则 3。
-fn setext_heading_len(node: &Value) -> usize {
-    fn visit(node: &Value, out: &mut String) {
-        let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
-        if node_type == "NodeText" || node_type == "NodeLinkText" || node_type == "NodeSoftBreak" {
-            out.push_str(node.get("Data").and_then(Value::as_str).unwrap_or(""));
-        }
-        if let Some(children) = node.get("Children").and_then(Value::as_array) {
-            for child in children {
-                visit(child, out);
-            }
-        }
-    }
-    let mut content = String::new();
-    visit(node, &mut content);
-    let content = content.replace(CARET, "");
-    let last_line = content.split('\n').next_back().unwrap_or("");
-    let mut len = 0usize;
-    for ch in last_line.chars() {
-        if ch.len_utf8() > 1 {
-            len += 2;
-        } else {
-            len += 1;
-        }
-    }
-    if len == 0 {
-        len = 3;
-    }
-    len
-}
-
 impl<'a> Renderer for IrRenderer<'a> {
     fn writer_mut(&mut self) -> &mut Writer {
         &mut self.writer
@@ -1192,7 +1161,7 @@ impl<'a> IrRenderer<'a> {
                     false,
                 );
                 self.newline();
-                let len = setext_heading_len(node);
+                let len = super::render_base::setext_heading_len(node);
                 let line = if level == 1 { "=" } else { "-" };
                 self.write_str(&line.repeat(len));
                 self.tag("/span", &[], false);

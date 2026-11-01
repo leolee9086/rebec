@@ -241,7 +241,10 @@ impl Lute {
             source.push('\n');
         }
         let tree = md::parse_with(&source, &self.parse_options);
-        vditor_sv::SvRenderer::new(&self.render_options).render(&tree)
+        // 对应 Md2VditorSVDOM 最后那一步：整段输出里把插入符换成 <wbr>
+        vditor_sv::SvRenderer::new(&self.render_options)
+            .render(&tree)
+            .replace('\u{2038}', "<wbr>")
     }
 
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。

@@ -11,19 +11,24 @@ use serde_json::Value;
 
 use super::html;
 use super::options::RenderOptions;
-use super::render_base::{data_bytes, trim_space, Renderer, Status, Writer};
+use super::render_base::{
+    base64_decode, data_bytes, data_string, find_child_by_type, parent_is, previous_text,
+    setext_heading_len, sub_str, trim_space, Renderer, Status, Writer,
+};
 
 /// 对应 NewlineSV：SV 模式里的“换行”是一个 HTML 片段，不是一个 `\n`。
 pub const NEWLINE_SV: &str =
     "<span data-type=\"newline\"><br /><span style=\"display: none\">\n</span></span>";
 
+/// 块级子里每行的前缀，写成一个常量免得手滑。
+const BLOCKQUOTE_MARKER: &str =
+    "<span data-type=\"blockquote-marker\" class=\"vditor-sv__marker\">&gt; </span>";
+
 /// 插入符，对应 editor.Caret。
-#[allow(dead_code)]
 const CARET: char = '\u{2038}';
 
 pub struct SvRenderer<'a> {
-    /// 渲染选项。链接、图片、行内代码的清洗规则都要读它，下一批节点会用到。
-    #[allow(dead_code)]
+    /// 渲染选项。链接目标清洗、术语修正这些要读它。
     options: &'a RenderOptions,
     /// 输出缓冲栈。栈顶是当前正在写的 buffer。
     stack: Vec<String>,
@@ -31,6 +36,12 @@ pub struct SvRenderer<'a> {
     last_out: String,
     /// 只为满足 Renderer trait 的 disable_tags 计数；SV 的输出不走它。
     writer: Writer,
+    /// 任务列表标记会把下面那个文本节点的前导空格吃掉，用个标记传过去。
+    strip_next_text_leading_space: bool,
+    /// 图片的链接引用形式要把括号/目标/标题这些孩子跳过（Go 里是直接 Unlink）。
+    skip_link_ref_image_children: bool,
+    /// 全量脚注定义（文档顺序），用于把引用关联回定义。
+    footnote_index: Vec<Value>,
 }
 
 impl<'a> SvRenderer<'a> {
@@ -40,13 +51,21 @@ impl<'a> SvRenderer<'a> {
             stack: vec![String::new()],
             last_out: String::new(),
             writer: Writer::new(),
+            strip_next_text_leading_space: false,
+            skip_link_ref_image_children: false,
+            footnote_index: Vec::new(),
         }
     }
 
     pub fn render(mut self, tree: &Value) -> String {
+        self.footnote_index = super::render_base::collect_footnotes_defs(tree);
         self.walk(tree, &[], None, None);
         // 对应 renderDocument 退出时的 bytes.Trim：首尾空白全裁掉
-        self.stack.pop().unwrap_or_default().trim_matches([' ', '\t', '\n']).to_string()
+        self.stack
+            .pop()
+            .unwrap_or_default()
+            .trim_matches([' ', '\t', '\n'])
+            .to_string()
     }
 
     // ---------- 输出 ----------
@@ -55,11 +74,7 @@ impl<'a> SvRenderer<'a> {
         self.stack.last_mut().expect("栈底永远存在")
     }
 
-    fn write_str(&mut self, content: &str) {
-        if content.is_empty() {
-            return;
-        }
-        self.current().push_str(content);
+    fn touch_last_out(&mut self, content: &str) {
         self.last_out.push_str(content);
         if self.last_out.len() > 1024 {
             // 只留末尾 512 字节左右就够判 HasSuffix；切点必须落在字符边界上，
@@ -70,6 +85,14 @@ impl<'a> SvRenderer<'a> {
             }
             self.last_out = self.last_out[keep..].to_string();
         }
+    }
+
+    fn write_str(&mut self, content: &str) {
+        if content.is_empty() {
+            return;
+        }
+        self.current().push_str(content);
+        self.touch_last_out(content);
     }
 
     fn write(&mut self, content: &[u8]) {
@@ -101,7 +124,7 @@ impl<'a> SvRenderer<'a> {
         self.write_str(&text);
     }
 
-    /// 写一个 marker span：`<span class="vditor-sv__marker…">内容</span>`。
+    /// 写一个 marker span：`<span class="vditor-sv__marker[--extra]">内容</span>`。
     fn marker(&mut self, extra_class: &str, content: &str) {
         let class = if extra_class.is_empty() {
             "vditor-sv__marker".to_string()
@@ -110,6 +133,52 @@ impl<'a> SvRenderer<'a> {
         };
         self.tag("span", &[("class", class)], false);
         self.write_str(content);
+        self.tag("/span", &[], false);
+    }
+
+    /// marker span，但属性顺序是 class 在前、data-type 在后。
+    fn marker_with_type(&mut self, extra_class: &str, data_type: &str, content: &str) {
+        let class = if extra_class.is_empty() {
+            "vditor-sv__marker".to_string()
+        } else {
+            format!("vditor-sv__marker--{extra_class}")
+        };
+        self.tag(
+            "span",
+            &[("class", class), ("data-type", data_type.to_string())],
+            false,
+        );
+        self.write_str(content);
+        self.tag("/span", &[], false);
+    }
+
+    /// marker span，属性顺序是 data-type 在前、class 在后。
+    fn marker_type_first(&mut self, data_type: &str, extra_class: &str, content: &str) {
+        let class = if extra_class.is_empty() {
+            "vditor-sv__marker".to_string()
+        } else {
+            format!("vditor-sv__marker--{extra_class}")
+        };
+        self.tag(
+            "span",
+            &[("data-type", data_type.to_string()), ("class", class)],
+            false,
+        );
+        self.write_str(content);
+        self.tag("/span", &[], false);
+    }
+
+    /// `<span data-type="text">` 包一层，内部换行换成 padding + NewlineSV。
+    fn write_text_block(&mut self, tokens: &[u8]) {
+        self.tag("span", &[("data-type", "text".to_string())], false);
+        let trimmed = trim_space(tokens);
+        let escaped = html::escape_html(&trimmed);
+        let text = String::from_utf8_lossy(&escaped).into_owned();
+        let joined = text.replace(
+            '\n',
+            &format!("<span data-type=\"padding\"></span>{NEWLINE_SV}"),
+        );
+        self.write_str(&joined);
         self.tag("/span", &[], false);
     }
 
@@ -123,7 +192,7 @@ impl<'a> SvRenderer<'a> {
     fn pop_writer(&mut self) {
         let done = self.stack.pop().unwrap_or_default();
         self.current().push_str(&done);
-        self.last_out.push_str(&done);
+        self.touch_last_out(&done.clone());
     }
 
     /// 把栈顶 buffer 的每个顶层元素加上 class，再合并回去。对应 popWriteClass + renderClass。
@@ -131,7 +200,7 @@ impl<'a> SvRenderer<'a> {
         let done = self.stack.pop().unwrap_or_default();
         let patched = add_class_to_top_level(&done, class);
         self.current().push_str(&patched);
-        self.last_out.push_str(&patched);
+        self.touch_last_out(&patched.clone());
     }
 
     fn walk(
@@ -156,11 +225,13 @@ fn add_class_to_top_level(fragment: &str, class: &str) -> String {
     let mut depth = 0usize;
     while index < bytes.len() {
         if bytes[index] != b'<' {
-            out.push(bytes[index] as char);
-            index += 1;
+            let start = index;
+            while index < bytes.len() && bytes[index] != b'<' {
+                index += 1;
+            }
+            out.push_str(&fragment[start..index]);
             continue;
         }
-        // 找到这个标签的结尾
         let Some(close) = fragment[index..].find('>').map(|pos| index + pos) else {
             out.push_str(&fragment[index..]);
             break;
@@ -172,7 +243,6 @@ fn add_class_to_top_level(fragment: &str, class: &str) -> String {
             depth = depth.saturating_sub(1);
             out.push_str(tag_text);
         } else if depth == 0 {
-            // 顶层开始标签：给它加 class
             out.push_str(&patch_start_tag(tag_text, class));
             if !is_self_closing {
                 depth += 1;
@@ -185,7 +255,9 @@ fn add_class_to_top_level(fragment: &str, class: &str) -> String {
         }
         index = close + 1;
     }
-    out
+    // Go 那边是解析成 DOM 再序列化，它的序列化器把空元素写成 `<br/>`（没有空格）。
+    // 我们的片段里会出现空元素的只有 br / img，所以这一步能对上。
+    out.replace(" />", "/>")
 }
 
 /// 给一个开始标签加入 class：已有就追加，没有就插在标签名后面。
@@ -202,17 +274,36 @@ fn patch_start_tag(tag: &str, class: &str) -> String {
             return out;
         }
     }
-    // 没有 class，插在标签名之后
     let name_end = tag
         .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
         .unwrap_or(tag.len());
+    // Go 的 domSetAttrValue 是**追加**属性，序列化时排在最后。
+    // 所以这里要插在标签结尾之前，而不是紧跟标签名。
+    let insert_at = if tag.ends_with("/>" ) {
+        tag.len() - 2
+    } else if tag.ends_with('>') {
+        tag.len() - 1
+    } else {
+        tag.len()
+    };
+    let _ = name_end;
     let mut out = String::with_capacity(tag.len() + class.len() + 9);
-    out.push_str(&tag[..name_end]);
+    out.push_str(&tag[..insert_at]);
     out.push_str(" class=\"");
     out.push_str(class);
     out.push('"');
-    out.push_str(&tag[name_end..]);
+    out.push_str(&tag[insert_at..]);
     out
+}
+
+/// 对整段内容做行前缀处理：先接 marker，再把每个 NewlineSV 换成 NewlineSV + marker，
+/// 最后裁掉末尾多余的 NewlineSV。对应 renderBlockquote / renderCallout / renderListItem。
+fn prefix_lines(content: &str, marker: &str) -> String {
+    let mut buf = format!("{marker}{content}");
+    while let Some(stripped) = buf.strip_suffix(NEWLINE_SV) {
+        buf = stripped.to_string();
+    }
+    buf.replace(NEWLINE_SV, &format!("{NEWLINE_SV}{marker}"))
 }
 
 impl<'a> Renderer for SvRenderer<'a> {
@@ -243,22 +334,47 @@ impl<'a> SvRenderer<'a> {
         previous: Option<&Value>,
         next: Option<&Value>,
     ) -> Status {
-        let _ = (ancestors, previous, next);
         let Some(node_type) = node.get("Type").and_then(Value::as_str) else {
             return Status::Continue;
         };
+
+        // 图片的链接引用形式：Go 里直接把括号/目标/空格/标题这些孩子 Unlink 掉，
+        // 这里改写个标记，渲染这些孩子时跳过。
+        if node_type == "NodeImage" {
+            let link_type = node.get("LinkType").and_then(Value::as_u64).unwrap_or(0);
+            self.skip_link_ref_image_children = link_type == 3;
+        }
+        let in_link_ref_image = matches!(
+            node_type,
+            "NodeOpenParen" | "NodeCloseParen" | "NodeLinkDest" | "NodeLinkSpace" | "NodeLinkTitle"
+        ) && ancestors.last().is_some_and(|parent| {
+            parent.get("Type").and_then(Value::as_str) == Some("NodeImage")
+                && parent.get("LinkType").and_then(Value::as_u64).unwrap_or(0) == 3
+        });
+        if in_link_ref_image {
+            return Status::Continue;
+        }
+
         match node_type {
             "NodeDocument" | "NodeParagraph" => {
                 self.push_buffer();
                 Status::Continue
             }
             "NodeText" => {
-                // 表格里整块走原文，行内不再渲染
-                if super::render_base::parent_is(ancestors, "NodeTableCell") {
+                // 表格整块走原文，行内不再渲染
+                if parent_is(ancestors, "NodeTableCell") {
                     return Status::Continue;
                 }
-                let tokens = data_bytes(node);
-                let trimmed = String::from_utf8_lossy(&tokens).trim_end_matches('\n').to_string();
+                let mut tokens = data_bytes(node);
+                if self.strip_next_text_leading_space {
+                    self.strip_next_text_leading_space = false;
+                    if tokens.first() == Some(&b' ') {
+                        tokens.remove(0);
+                    }
+                }
+                let trimmed = String::from_utf8_lossy(&tokens)
+                    .trim_end_matches('\n')
+                    .to_string();
                 self.tag("span", &[("data-type", "text".to_string())], false);
                 let escaped = html::escape_html(trimmed.as_bytes());
                 self.write(&escaped);
@@ -302,9 +418,12 @@ impl<'a> SvRenderer<'a> {
                 self.marker("", "==");
                 Status::Continue
             }
-            "NodeSupOpenMarker" | "NodeSupCloseMarker" | "NodeSubOpenMarker"
-            | "NodeSubCloseMarker" => {
+            "NodeSupOpenMarker" | "NodeSupCloseMarker" => {
                 self.marker("", "^");
+                Status::Continue
+            }
+            "NodeSubOpenMarker" | "NodeSubCloseMarker" => {
+                self.marker("", "~");
                 Status::Continue
             }
             "NodeHardBreak" | "NodeSoftBreak" => {
@@ -312,8 +431,7 @@ impl<'a> SvRenderer<'a> {
                 Status::Continue
             }
             "NodeCodeSpanOpenMarker" => {
-                let markers = code_span_markers(ancestors, node);
-                // 下一个兄弟以反引号开头时补一个空格，否则会和标记符黏在一起
+                let markers = code_span_markers(ancestors);
                 let needs_space = next
                     .map(|follow| data_bytes(follow).starts_with(b"`"))
                     .unwrap_or(false);
@@ -328,7 +446,7 @@ impl<'a> SvRenderer<'a> {
             }
             "NodeCodeSpanCloseMarker" => {
                 self.tag("/span", &[], false);
-                let markers = code_span_markers(ancestors, node);
+                let markers = code_span_markers(ancestors);
                 let needs_space = previous
                     .map(|before| data_bytes(before).ends_with(b"`"))
                     .unwrap_or(false);
@@ -341,49 +459,211 @@ impl<'a> SvRenderer<'a> {
                 Status::Continue
             }
             "NodeCodeSpanContent" => {
-                let tokens = data_bytes(node);
-                let escaped = html::escape_html(&tokens);
+                let escaped = html::escape_html(&data_bytes(node));
                 self.write(&escaped);
                 Status::Continue
             }
+            "NodeCodeBlock" => {
+                let fenced = node
+                    .get("IsFencedCodeBlock")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !fenced {
+                    self.marker_type_first("code-block-open-marker", "", "```");
+                    self.newline();
+                }
+                Status::Continue
+            }
             "NodeCodeBlockFenceOpenMarker" => {
-                let tokens = data_bytes(node);
-                let text = String::from_utf8_lossy(&tokens).into_owned();
-                self.tag(
-                    "span",
-                    &[
-                        ("data-type", "code-block-open-marker".to_string()),
-                        ("class", "vditor-sv__marker".to_string()),
-                    ],
-                    false,
-                );
-                self.write_str(&text);
-                self.tag("/span", &[], false);
+                let text = String::from_utf8_lossy(&data_bytes(node)).into_owned();
+                self.marker_type_first("code-block-open-marker", "", &text);
                 Status::Continue
             }
             "NodeCodeBlockFenceInfoMarker" => {
                 let info = node
                     .get("CodeBlockInfo")
                     .and_then(Value::as_str)
-                    .map(super::render_base::base64_decode)
+                    .map(base64_decode)
                     .unwrap_or_default();
-                self.tag(
-                    "span",
-                    &[
-                        ("class", "vditor-sv__marker--info".to_string()),
-                        ("data-type", "code-block-info".to_string()),
-                    ],
-                    false,
+                self.marker_with_type(
+                    "info",
+                    "code-block-info",
+                    &String::from_utf8_lossy(&info),
                 );
-                self.write(&info);
-                self.tag("/span", &[], false);
+                self.newline();
+                Status::Continue
+            }
+            "NodeCodeBlockFenceCloseMarker" => {
+                let text = String::from_utf8_lossy(&data_bytes(node)).into_owned();
+                self.newline();
+                self.marker_type_first("code-block-close-marker", "", &text);
                 self.newline();
                 Status::Continue
             }
             "NodeCodeBlockCode" | "NodeMathBlockContent" | "NodeYamlFrontMatterContent" => {
-                self.tag("span", &[("data-type", "text".to_string())], false);
-                let tokens = trim_space(&data_bytes(node));
-                let escaped = html::escape_html(&tokens);
+                self.write_text_block(&data_bytes(node));
+                Status::Continue
+            }
+            "NodeMathBlock" | "NodeInlineMath" | "NodeTableHead" | "NodeTableRow"
+            | "NodeTableCell" | "NodeEmoji" | "NodeEmojiImg" | "NodeEmojiUnicode"
+            | "NodeYamlFrontMatter" | "NodeLink" | "NodeFootnotesDefBlock"
+            | "NodeLinkRefDefBlock" | "NodeBlockquoteMarker" | "NodeHeadingC8hMarker" => {
+                Status::Continue
+            }
+            "NodeMathBlockOpenMarker" => {
+                self.marker_type_first("math-block-open-marker", "", "$$");
+                self.newline();
+                Status::Continue
+            }
+            "NodeMathBlockCloseMarker" => {
+                self.newline();
+                self.marker_type_first("math-block-close-marker", "", "$$");
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                Status::Continue
+            }
+            "NodeInlineMathOpenMarker" | "NodeInlineMathCloseMarker" => {
+                self.marker("", "$");
+                Status::Continue
+            }
+            "NodeInlineMathContent" => {
+                // 注意：Lute 这里多写了一个 </code>，输出就是这样，照抄。
+                let escaped = html::escape_html(&data_bytes(node));
+                self.write(&escaped);
+                self.tag("/code", &[], false);
+                Status::Continue
+            }
+            "NodeEmojiAlias" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                Status::Continue
+            }
+            "NodeTable" => {
+                // SV 不做表格内的行级渲染，直接输出原文
+                self.tag("span", &[("data-type", "table".to_string())], false);
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                self.tag("/span", &[], false);
+                Status::SkipChildren
+            }
+            "NodeBang" => {
+                self.marker("", "!");
+                Status::Continue
+            }
+            "NodeOpenBracket" => {
+                self.marker("bracket", "[");
+                Status::Continue
+            }
+            "NodeCloseBracket" => {
+                self.marker("bracket", "]");
+                if ancestors
+                    .last()
+                    .and_then(|parent| parent.get("LinkType"))
+                    .and_then(Value::as_u64)
+                    == Some(3)
+                {
+                    let parent = ancestors.last().copied().unwrap();
+                    let label = parent
+                        .get("LinkRefLabel")
+                        .and_then(Value::as_str)
+                        .map(|text| String::from_utf8_lossy(&base64_decode(text)).into_owned())
+                        .unwrap_or_default();
+                    let link_text = find_child_by_type(parent, "NodeLinkText")
+                        .map(data_string)
+                        .unwrap_or_default();
+                    if !link_text.eq_ignore_ascii_case(&label) {
+                        self.marker("link", &format!("[{label}]"));
+                    }
+                }
+                Status::Continue
+            }
+            "NodeOpenParen" | "NodeCloseParen" => {
+                if is_link_ref_link(ancestors) {
+                    return Status::Continue;
+                }
+                let text = if node_type == "NodeOpenParen" { "(" } else { ")" };
+                self.marker("paren", text);
+                Status::Continue
+            }
+            "NodeOpenBrace" | "NodeCloseBrace" => {
+                if is_link_ref_link(ancestors) {
+                    return Status::Continue;
+                }
+                let text = if node_type == "NodeOpenBrace" { "{" } else { "}" };
+                self.marker("brace", text);
+                Status::Continue
+            }
+            "NodeLinkDest" => {
+                if is_link_ref_link(ancestors) {
+                    return Status::Continue;
+                }
+                let mut dest = data_bytes(node);
+                if self.options.sanitize {
+                    let lowered = String::from_utf8_lossy(&trim_space(&dest)).to_lowercase();
+                    if lowered.starts_with("javascript:") {
+                        dest = Vec::new();
+                    }
+                }
+                let escaped = html::escape_html(&dest);
+                self.marker("link", &String::from_utf8_lossy(&escaped));
+                Status::Continue
+            }
+            "NodeLinkSpace" => {
+                if is_link_ref_link(ancestors) {
+                    return Status::Continue;
+                }
+                self.write_str(" ");
+                Status::Continue
+            }
+            "NodeLinkTitle" => {
+                if is_link_ref_link(ancestors) {
+                    return Status::Continue;
+                }
+                let tokens = data_bytes(node);
+                self.tag("span", &[("class", "vditor-sv__marker--title".to_string())], false);
+                self.write_str("\"");
+                self.write(&tokens);
+                self.write_str("\"");
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
+            "NodeLinkText" => {
+                let in_image = ancestors
+                    .last()
+                    .and_then(|parent| parent.get("Type"))
+                    .and_then(Value::as_str)
+                    == Some("NodeImage");
+                if in_image {
+                    self.tag("span", &[("class", "vditor-sv__marker--bracket".to_string())], false);
+                } else if ancestors
+                    .last()
+                    .and_then(|parent| parent.get("LinkType"))
+                    .and_then(Value::as_u64)
+                    == Some(3)
+                {
+                    self.tag("span", &[], false);
+                } else {
+                    self.tag(
+                        "span",
+                        &[
+                            ("class", "vditor-sv__marker--bracket".to_string()),
+                            ("data-type", "link-text".to_string()),
+                        ],
+                        false,
+                    );
+                }
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
+            "NodeImage" => Status::Continue,
+            "NodeHTMLBlock" => {
+                self.tag("span", &[("class", "vditor-sv__marker".to_string())], false);
+                let trimmed = trim_space(&data_bytes(node));
+                let escaped = html::escape_html(&trimmed);
                 let text = String::from_utf8_lossy(&escaped).into_owned();
                 let joined = text.replace(
                     '\n',
@@ -391,6 +671,127 @@ impl<'a> SvRenderer<'a> {
                 );
                 self.write_str(&joined);
                 self.tag("/span", &[], false);
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                Status::Continue
+            }
+            "NodeInlineHTML" => {
+                self.tag("span", &[("class", "vditor-sv__marker".to_string())], false);
+                let escaped = html::escape_html(&data_bytes(node));
+                self.write(&escaped);
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
+            "NodeBackslashContent" => {
+                let escaped = html::escape_html(&data_bytes(node));
+                self.write(&escaped);
+                Status::Continue
+            }
+            "NodeBackslash" => {
+                self.write_str("<span data-type=\"backslash\">");
+                self.write_str("<span class=\"vditor-sv__marker\">\\</span>");
+                Status::Continue
+            }
+            "NodeHTMLEntity" => {
+                let raw = node
+                    .get("HtmlEntityTokens")
+                    .and_then(Value::as_str)
+                    .map(base64_decode)
+                    .unwrap_or_else(|| data_bytes(node));
+                self.tag(
+                    "span",
+                    &[
+                        ("class", "vditor-sv__marker--pre".to_string()),
+                        ("data-type", "html-entity".to_string()),
+                    ],
+                    false,
+                );
+                let escaped = html::escape_html(&raw);
+                self.write(&escaped);
+                self.tag("/span", &[], false);
+                Status::Continue
+            }
+            "NodeYamlFrontMatterOpenMarker" => {
+                self.marker_type_first("yaml-front-matter-open-marker", "", "---");
+                self.newline();
+                Status::Continue
+            }
+            "NodeYamlFrontMatterCloseMarker" => {
+                self.newline();
+                self.marker_type_first("yaml-front-matter-close-marker", "", "---");
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                Status::Continue
+            }
+            "NodeToC" => {
+                self.write_str(
+                    "<span class=\"vditor-toc\" data-type=\"toc-block\" contenteditable=\"false\">[toc]</span>",
+                );
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                Status::Continue
+            }
+            "NodeFootnotesDef" => {
+                self.render_footnotes_def(node, ancestors);
+                Status::SkipChildren
+            }
+            "NodeFootnotesRef" => {
+                self.render_footnotes_ref(node);
+                Status::Continue
+            }
+            "NodeLinkRefDef" => {
+                let dest = find_child_by_type(node, "NodeLink")
+                    .and_then(|link| find_child_by_type(link, "NodeLinkDest"))
+                    .map(data_string)
+                    .unwrap_or_default();
+                self.marker("bracket", "[");
+                self.marker_with_type("link", "link-ref-defs-block", &data_string(node));
+                self.marker("bracket", "]");
+                if dest != CARET.to_string() {
+                    self.write_str("<span>: </span>");
+                } else {
+                    self.write_str("<span>:</span>");
+                }
+                self.write_str(&dest);
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                Status::SkipChildren
+            }
+            "NodeKramdownBlockIAL" => {
+                self.newline();
+                self.marker_type_first("kramdown-ial", "", &data_string(node));
+                self.newline();
+                Status::Continue
+            }
+            "NodeHeading" => {
+                self.push_buffer();
+                let setext = node
+                    .get("HeadingSetext")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !setext {
+                    let level = node
+                        .get("HeadingLevel")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1)
+                        .clamp(1, 6);
+                    let text = format!("{} ", "#".repeat(level as usize));
+                    self.marker_with_type("heading", "heading-marker", &text);
+                }
+                Status::Continue
+            }
+            "NodeHeadingID" => {
+                let tokens = data_char_tokens(node);
+                self.marker("", &format!(" {{{tokens}}}"));
+                Status::Continue
+            }
+            "NodeList" => Status::Continue,
+            "NodeListItem" => {
+                self.push_buffer();
+                Status::Continue
+            }
+            "NodeTaskListItemMarker" => {
+                self.render_task_list_item_marker(node);
                 Status::Continue
             }
             "NodeThematicBreak" => {
@@ -399,11 +800,15 @@ impl<'a> SvRenderer<'a> {
                 self.write_str(NEWLINE_SV);
                 Status::Continue
             }
+            "NodeBlockquote" => {
+                self.push_buffer();
+                Status::Continue
+            }
             _ => self.render_default(node),
         }
     }
 
-    fn exit(&mut self, node: &Value, _ancestors: &[&Value]) -> Status {
+    fn exit(&mut self, node: &Value, ancestors: &[&Value]) -> Status {
         let Some(node_type) = node.get("Type").and_then(Value::as_str) else {
             return Status::Continue;
         };
@@ -414,6 +819,21 @@ impl<'a> SvRenderer<'a> {
             }
             "NodeParagraph" => {
                 self.newline();
+                // 不在紧凑列表内时再补一个换行分段。
+                // 对应 node.Parent.Parent 是 List 且 Tight —— ancestors 不含当前节点，
+                // 所以 last() 是父、len-2 才是祖父。
+                let in_tight_list = ancestors
+                    .get(ancestors.len().saturating_sub(2))
+                    .filter(|grandparent| {
+                        grandparent.get("Type").and_then(Value::as_str) == Some("NodeList")
+                    })
+                    .and_then(|grandparent| grandparent.get("ListData"))
+                    .and_then(|data| data.get("Tight"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !in_tight_list {
+                    self.write_str(NEWLINE_SV);
+                }
                 self.pop_writer();
                 Status::Continue
             }
@@ -441,25 +861,285 @@ impl<'a> SvRenderer<'a> {
                 self.pop_write_class("sub");
                 Status::Continue
             }
-            _ => self.render_default(node),
+            "NodeCodeBlock" => {
+                let fenced = node
+                    .get("IsFencedCodeBlock")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !fenced {
+                    self.newline();
+                    self.marker_with_type("info", "code-block-info", "```");
+                }
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                Status::Continue
+            }
+            "NodeBlockquote" => {
+                let content = self.stack.pop().unwrap_or_default();
+                let patched = prefix_lines(&content, BLOCKQUOTE_MARKER);
+                self.current().push_str(&patched);
+                self.touch_last_out(&patched.clone());
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                Status::Continue
+            }
+            "NodeHeading" => {
+                let level = node
+                    .get("HeadingLevel")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, 6) as usize;
+                let setext = node
+                    .get("HeadingSetext")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if setext {
+                    self.newline();
+                    let len = setext_heading_len(node);
+                    let line = if level == 1 { "=" } else { "-" };
+                    self.marker_with_type("heading", "heading-marker", &line.repeat(len));
+                }
+                self.pop_write_class(&format!("h{level}"));
+                self.newline();
+                self.write_str(NEWLINE_SV);
+                Status::Continue
+            }
+            "NodeList" => {
+                self.write_str(NEWLINE_SV);
+                Status::Continue
+            }
+            "NodeListItem" => {
+                self.render_list_item_exit(node);
+                Status::Continue
+            }
+            "NodeBackslash" => {
+                self.tail_close_span();
+                Status::Continue
+            }
+            _ => {
+                // 已登记但退出时无事可做的类型不该写东西，交给 render_default 判断
+                self.render_default(node)
+            }
         }
+    }
+
+    fn tail_close_span(&mut self) {
+        self.tag("/span", &[], false);
+    }
+
+    /// 对应 renderFootnotesDef：定义行本身就是 `[label]: ` 再加内容。
+    fn render_footnotes_def(&mut self, node: &Value, ancestors: &[&Value]) {
+        self.marker("bracket", "[");
+        self.marker_with_type("link", "footnotes-link", &data_string(node));
+        self.marker("bracket", "]");
+        self.write_str("<span>: </span>");
+        let mut chain: Vec<&Value> = ancestors.to_vec();
+        chain.push(node);
+        let children = node
+            .get("Children")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for (index, child) in children.iter().enumerate() {
+            // 除第一个孩子外，每个块级块前面补一个四空格缩进
+            if index > 0 {
+                let child_type = child.get("Type").and_then(Value::as_str).unwrap_or("");
+                let needs_padding = is_block_type(child_type)
+                    || child_type == "NodeCodeBlockCode"
+                    || child_type == "NodeCodeBlockFenceCloseMarker";
+                if needs_padding {
+                    self.write_str("<span data-type=\"padding\">    </span>");
+                }
+            }
+            let last = if index > 0 {
+                Some(&children[index - 1])
+            } else {
+                None
+            };
+            let follow = children.get(index + 1);
+            self.walk(child, &chain, last, follow);
+        }
+    }
+
+    /// 对应 renderFootnotesRef。
+    fn render_footnotes_ref(&mut self, node: &Value) {
+        let tokens = data_bytes(node);
+        let Some((_, def)) = super::render_base::find_footnotes_def(&self.footnote_index, &tokens, true)
+        else {
+            return;
+        };
+        let label = sub_str(&html::escape_html_str(&super::render_base::node_text(def)), 24);
+        let ref_label = node
+            .get("FootnotesRefLabel")
+            .and_then(Value::as_str)
+            .map(base64_decode)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        // 注意：Go 里那组 attrs 算完没有用上，真正写出去的就是 class="sup"。
+        self.tag("span", &[("class", "sup".to_string())], false);
+        self.marker("bracket", "[");
+        self.marker("link", &data_string(node));
+        self.marker("bracket", "]");
+        self.tag("/span", &[], false);
+        let _ = (label, ref_label);
+    }
+
+    fn render_task_list_item_marker(&mut self, node: &Value) {
+        let checked = node
+            .get("TaskListItemChecked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        // 对应 EffectiveTaskListItemMarker：勾选态统一写 X，未勾选取空格。
+        let marker = if checked { "X" } else { " " };
+        self.tag(
+            "span",
+            &[
+                ("data-type", "task-marker".to_string()),
+                ("class", "vditor-sv__marker--bi".to_string()),
+            ],
+            false,
+        );
+        self.write_str("[");
+        self.tag("/span", &[], false);
+        if checked {
+            self.tag(
+                "span",
+                &[
+                    ("data-type", "task-marker".to_string()),
+                    ("class", "vditor-sv__marker--strong".to_string()),
+                ],
+                false,
+            );
+            self.write_str(marker);
+            self.tag("/span", &[], false);
+        } else {
+            self.tag(
+                "span",
+                &[
+                    ("data-type", "task-marker".to_string()),
+                    ("class", "vditor-sv__marker--bi".to_string()),
+                ],
+                false,
+            );
+            self.write_str(marker);
+            self.tag("/span", &[], false);
+        }
+        self.tag(
+            "span",
+            &[
+                ("data-type", "task-marker".to_string()),
+                ("class", "vditor-sv__marker--bi".to_string()),
+            ],
+            false,
+        );
+        self.write_str("] ");
+        self.tag("/span", &[], false);
+        self.strip_next_text_leading_space = true;
+    }
+
+    /// 对应 renderListItem 的退出部分：整段加列表标记前缀，后续行补 Padding 个空格。
+    fn render_list_item_exit(&mut self, node: &Value) {
+        let content = self.stack.pop().unwrap_or_default();
+        let list_data = node.get("ListData");
+        let typ = list_data
+            .and_then(|data| data.get("Typ"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bullet_char = list_data
+            .and_then(|data| data.get("BulletChar"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let marker_text = if typ == 1 || (typ == 3 && bullet_char == 0) {
+            let num = list_data
+                .and_then(|data| data.get("Num"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let delimiter = list_data
+                .and_then(|data| data.get("Delimiter"))
+                .and_then(Value::as_u64)
+                .map(|value| value as u8 as char)
+                .unwrap_or('.');
+            format!("{num}{delimiter}")
+        } else {
+            list_data
+                .and_then(|data| data.get("Marker"))
+                .and_then(Value::as_str)
+                .map(|text| String::from_utf8_lossy(&base64_decode(text)).into_owned())
+                .unwrap_or_default()
+        };
+        let marker = format!(
+            "<span data-type=\"li-marker\" class=\"vditor-sv__marker\">{marker_text} </span>"
+        );
+        let padding_count = list_data
+            .and_then(|data| data.get("Padding"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let padding = format!(
+            "<span data-type=\"padding\">{}</span>",
+            " ".repeat(padding_count)
+        );
+        let mut buf = format!("{marker}{content}");
+        while let Some(stripped) = buf.strip_suffix(NEWLINE_SV) {
+            buf = stripped.to_string();
+        }
+        buf = buf.replace(NEWLINE_SV, &format!("{NEWLINE_SV}{padding}"));
+        self.current().push_str(&buf);
+        self.touch_last_out(&buf.clone());
+        self.write_str(NEWLINE_SV);
     }
 
     /// 未实现的节点。SV 还没写完，先用 Lute 那句 not found 把缺口暴露出来。
     fn render_default(&mut self, node: &Value) -> Status {
         let node_type = node.get("Type").and_then(Value::as_str).unwrap_or("");
+        if super::registered::is_registered(super::registered::SV, node_type) {
+            return Status::Continue;
+        }
         let tokens = data_bytes(node);
         self.write_str(&super::registered::not_found(node_type, &tokens));
         Status::Continue
     }
 }
 
+/// 父节点是链接且是引用形式（LinkType 3）时，括号/目标/标题都不输出。
+fn is_link_ref_link(ancestors: &[&Value]) -> bool {
+    ancestors.last().is_some_and(|parent| {
+        parent.get("Type").and_then(Value::as_str) == Some("NodeLink")
+            && parent.get("LinkType").and_then(Value::as_u64).unwrap_or(0) == 3
+    })
+}
+
 /// 行内代码的标记符：长度取父节点的 CodeMarkerLen。
-fn code_span_markers(ancestors: &[&Value], _node: &Value) -> String {
+fn code_span_markers(ancestors: &[&Value]) -> String {
     let len = ancestors
         .last()
         .and_then(|parent| parent.get("CodeMarkerLen"))
         .and_then(Value::as_u64)
         .unwrap_or(1) as usize;
     "`".repeat(len)
+}
+
+fn data_char_tokens(node: &Value) -> String {
+    String::from_utf8_lossy(&data_bytes(node)).into_owned()
+}
+
+/// 块级节点类型（用来判断脚注定义里要不要补缩进 padding）。
+fn is_block_type(node_type: &str) -> bool {
+    matches!(
+        node_type,
+        "NodeParagraph"
+            | "NodeList"
+            | "NodeListItem"
+            | "NodeBlockquote"
+            | "NodeCodeBlock"
+            | "NodeMathBlock"
+            | "NodeTable"
+            | "NodeThematicBreak"
+            | "NodeHeading"
+    )
+}
+
+/// 对应 renderFootnotesRef 里用的 PreviousNodeText，保留是为了将来接索引。
+#[allow(dead_code)]
+fn previous_node_text(previous: Option<&Value>) -> String {
+    previous_text(previous).replace(CARET, "")
 }
