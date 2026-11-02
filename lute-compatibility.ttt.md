@@ -540,6 +540,29 @@ NodeText "bar " | NodeInlineHTML "<br />" | NodeText " baz"
 只用来判断「是不是空节点」，`n.Data` 本身没被改。
 我们的移植版把 trim 之后的值写回了 `dom.nodes[id].data`，于是空格被吃掉。
 把这个写回去掉就好。
+### 性能基准（实测，2026-10 这一轮）
+
+同一份 2197 条语料，都是「解析 + 直出 JSON 文本」这套工作量，各跑 20 轮取平均：
+
+| 引擎 | 平均耗时 | 输出体积 |
+|---|---|---|
+| Go 1.7.9（`tools/sycheck/benchgo.exe`） | **48.32 ms** | 36738 KB |
+| rebec（`examples/bench.exe`） | **18.46 ms** | 31239 KB |
+
+约 2.6 倍。
+
+**但输出体积不一样（36.7MB vs 31.2MB），所以不能直接说“同样的工作量快 2.6 倍”。**
+两者体积差 15%，说明 rebec 的 JSON 少了一些字段——很可能就是前面反复遇到的
+「元素节点的 Tokens 是标签名」这类信息没有全量落到 JSON 里。
+要拿到完全对等的数字，得先把 RenderJSON 的逐字段对比接上（目标里也还欠着这一项）。
+
+复现命令：
+
+```powershell
+cd D:devdsh-session-sy	oolssycheckench; go build -o ..enchgo.exe .
+D:devdsh-session-sy	oolssycheckenchgo.exe <cases.json> 20
+cd D:devebec; .	argeteleaseexamplesench.exe <cases.json> 20
+```
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
