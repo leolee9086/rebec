@@ -713,7 +713,7 @@ fn code_block_info(dom: &Dom, parent: NodeId) -> String {
 }
 
 /// 标准 base64 编码（AST 里的 []byte 字段在 JSON 里都是 base64）。
-fn base64_encode(input: &[u8]) -> String {
+pub(super) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -828,7 +828,7 @@ fn gen_inline_wrapper(
 }
 
 /// 判断一个列表下面有没有任务项（li 里直接或隔一层 p 出现 checkbox）。
-fn list_has_task_item(dom: &Dom, id: NodeId) -> bool {
+pub(super) fn list_has_task_item(dom: &Dom, id: NodeId) -> bool {
     fn has_input(dom: &Dom, id: NodeId) -> bool {
         for &child in dom.children(id) {
             if dom.kind(child) == NodeKind::Element {

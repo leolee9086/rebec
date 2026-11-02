@@ -284,6 +284,16 @@ impl Lute {
         vditor_dom::vditor_dom_to_md(dom, &self.render_options)
     }
 
+    /// 走内部的 IR 转换（不删零宽空格）。调试用。
+    pub fn vditor_ir_dom_to_md_debug(&self, dom: &str) -> String {
+        vditor_ir_dom::vditor_ir_dom_to_md(dom, &self.render_options)
+    }
+
+    /// IR DOM → AST，不渲染。调试用。
+    pub fn vditor_ir_dom_to_ast(&self, dom: &str) -> serde_json::Value {
+        vditor_ir_dom::vditor_ir_dom_to_ast(dom, &self.render_options)
+    }
+
     /// 对应 `SpinVditorDOM`：所见即所得模式下编辑时的自旋。
     ///
     /// 做法就是 Go 那三步：前端插入符换成一内部插入符 → 转成 markdown →

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use super::dom::{parse_html, Dom, NodeId, NodeKind};
 use super::options::RenderOptions;
-use super::vditor_dom::{adjust_vditor_dom, fixup_ast, AstBuilder};
+use super::vditor_dom::{adjust_vditor_dom, base64_encode, fixup_ast, list_has_task_item, AstBuilder};
 
 const FRONT_END_CARET: &str = "<wbr>";
 /// 插入符 U+2038。
@@ -36,6 +36,22 @@ pub fn vditor_ir_dom_to_md(html: &str, options: &RenderOptions) -> String {
     fixup_ast(&mut tree);
 
     super::format::FormatRenderer::new(options).render(&tree)
+}
+
+/// 只做 DOM → AST，不渲染。调试用。
+pub fn vditor_ir_dom_to_ast(html: &str, options: &RenderOptions) -> Value {
+    let mut cleaned = html.replace(FRONT_END_CARET, "");
+    cleaned = cleaned.replace("\t\n", "\n");
+    cleaned = cleaned.replace("    \n", "  \n");
+    let (mut dom, root) = parse_html(&cleaned);
+    adjust_vditor_dom(&mut dom, root);
+    let mut builder = AstBuilder::new();
+    for child in dom.children(root).to_vec() {
+        gen_ast_ir(&mut dom, child, &mut builder, options);
+    }
+    let mut tree = builder.finish();
+    fixup_ast(&mut tree);
+    tree
 }
 
 /// 对应 `lute.isInline`（vditor_wysiwyg.go:1999-2016）。
@@ -78,7 +94,7 @@ fn starts_with_newline(dom: &Dom, id: Option<NodeId>) -> bool {
 
 /// 对应 `lute.isEmptyText`：去掉 ZWSP 和插入符之后是不是空白。
 fn is_empty_text(dom: &Dom, id: NodeId) -> bool {
-    let text = dom.text_content(id);
+    let text = dom.dom_text(id);
     let cleaned = text.replace(ZWSP, "").replace(CARET, "");
     cleaned.trim().is_empty()
 }
@@ -121,7 +137,7 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
                 && !first_type.contains("-block-open-marker")
             {
                 // 处理在结尾 ``` 或者 $$ 后换行的情况
-                let text = first.map(|first| dom.text_content(first)).unwrap_or_default();
+                let text = first.map(|first| dom.dom_text(first)).unwrap_or_default();
                 let mut paragraph = json!({"Type": "NodeParagraph", "Children": []});
                 if let Some(children) = paragraph.get_mut("Children").and_then(Value::as_array_mut) {
                     children.push(json!({"Type": "NodeText", "Data": text}));
@@ -133,7 +149,7 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
                 gen_ast_ir(dom, child, builder, options);
             }
         } else if data_type == "link-ref-defs-block" {
-            let text = dom.text_content(id);
+            let text = dom.dom_text(id);
             push_text(builder, text);
         } else if data_type == "footnotes-def" {
             for child in dom.children(id).to_vec() {
@@ -157,7 +173,7 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
         } else if data_type == "toc-block" {
             builder.push(json!({"Type": "NodeToC"}));
         } else {
-            let text = dom.text_content(id);
+            let text = dom.dom_text(id);
             // 处理 FireFox 某些情况下产生的分段
             if text == format!("{CARET}\n") {
                 push_text(builder, format!("{CARET}\n"));
@@ -209,7 +225,7 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
 
     match tag.as_str() {
         "p" => {
-            let text = dom.text_content(id);
+            let text = dom.dom_text(id);
             if text == "\n" {
                 // 不允许在 bq 第一个节点前换行
                 let tip_is_blockquote = builder_tip_is_blockquote(builder);
@@ -228,7 +244,7 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
             builder.push(json!({"Type": "NodeThematicBreak"}));
         }
         "blockquote" => {
-            let content = dom.text_content(id).trim().to_string();
+            let content = dom.dom_text(id).trim().to_string();
             if content.is_empty() || content == "&gt;" {
                 return;
             }
@@ -244,14 +260,14 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
             if dom.first_child(id).is_none() {
                 return;
             }
-            let mut list_data = json!({});
-            if tag == "ol" {
-                list_data["Typ"] = json!(1);
+            let mut typ: u64 = if tag == "ol" { 1 } else { 0 };
+            // 带任务项的列表 Typ 是 3（Go 是在 input 分支里回头改 ListData 的）
+            if list_has_task_item(dom, id) {
+                typ = 3;
             }
             let tight = dom.attr(id, "data-tight").unwrap_or("");
-            if tight == "true" || tight.is_empty() {
-                list_data["Tight"] = json!(true);
-            }
+            let is_tight = tight != "false";
+            let list_data = json!({"Typ": typ, "Tight": is_tight});
             builder.enter(json!({
                 "Type": "NodeList",
                 "ListData": list_data,
@@ -369,7 +385,7 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
                 return;
             }
             if data_type == "footnotes-ref" {
-                let text = dom.text_content(id);
+                let text = dom.dom_text(id);
                 push_text(builder, text);
             }
             return;
@@ -381,7 +397,7 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
             }
         }
         "font" => {
-            let text = dom.text_content(id);
+            let text = dom.dom_text(id);
             push_text(builder, text);
             return;
         }
@@ -452,7 +468,7 @@ fn builder_tip_child_count(_builder: &AstBuilder) -> usize {
 /// 标题：IR 模式下 `#` 是 marker span 提供的文本，所以这里**只开节点不拼文本**，
 /// 让通用遍历进去之后由 span 分支把 marker 跳过。返回 false 表示这条不归标题管。
 fn gen_heading(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder) -> bool {
-    let text = dom.text_content(id);
+    let text = dom.dom_text(id);
     if text.trim().is_empty() {
         return false;
     }
@@ -462,12 +478,12 @@ fn gen_heading(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder) -> bool {
     if !setext {
         // 层级 = 第一个孩子（marker span）里 # 的个数
         let first = dom.first_child(id);
-        let marker_text = first.map(|first| dom.text_content(first)).unwrap_or_default();
+        let marker_text = first.map(|first| dom.dom_text(first)).unwrap_or_default();
         level = marker_text.matches('#').count() as i64;
     } else {
         let last = dom.children(id).last().copied();
         let last_text = last
-            .map(|last| dom.text_content(last).replace(CARET, ""))
+            .map(|last| dom.dom_text(last).replace(CARET, ""))
             .unwrap_or_default();
         if last_text.trim().is_empty() {
             // 下划线那一行是空的，整段当普通文本
@@ -555,10 +571,24 @@ fn gen_list_item(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder) {
         bullet = marker.as_bytes()[0];
     }
 
-    let mut list_data = json!({"Marker": marker, "BulletChar": bullet});
-    if bullet == 0 {
-        list_data["Num"] = json!(marker[..marker.len() - 1].parse::<i64>().unwrap_or(1));
-        list_data["Delimiter"] = json!(marker.as_bytes()[marker.len() - 1] as u64);
+    // 内部 AST 里的 Marker 是 base64 编码的字节，和 Go 的 ListData.Marker 一致；
+    // Typ 这个键必须存在（无序列表是 0），否则格式化渲染器不会当成列表。
+    let mut list_data = json!({
+        "Marker": base64_encode(marker.as_bytes()),
+        "BulletChar": bullet as u64,
+        "Typ": 0,
+    });
+    if bullet == 0 || bullet.is_ascii_digit() {
+        let num = marker
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect::<String>()
+            .parse::<i64>()
+            .unwrap_or(0);
+        list_data["Num"] = json!(num);
+        if let Some(last) = marker.chars().last() {
+            list_data["Delimiter"] = json!(last as u64);
+        }
     }
     builder.enter(json!({
         "Type": "NodeListItem",
@@ -617,7 +647,7 @@ fn gen_wrapper(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, node_type: &
         dom.nodes[first].data = trimmed;
         push_text(builder, format!("{ZWSP}\n"));
     }
-    let text = dom.text_content(id).trim().to_string();
+    let text = dom.dom_text(id).trim().to_string();
     if is_empty_text(dom, id) {
         return;
     }
@@ -705,7 +735,7 @@ fn gen_span_ir(dom: &mut Dom, id: NodeId, data_type: &str, builder: &mut AstBuil
         "inline-node" | "em" | "strong" | "s" | "sup" | "sub" | "a" | "link-ref" | "img" | "code"
         | "heading-id" | "html-inline" | "inline-math" | "html-entity" => {
             // 标记符当普通文本保留
-            let text = dom.text_content(id);
+            let text = dom.dom_text(id);
             push_text(builder, text);
             return true;
         }
@@ -734,7 +764,7 @@ fn gen_span_ir(dom: &mut Dom, id: NodeId, data_type: &str, builder: &mut AstBuil
             return true;
         }
         "code-block-open-marker" => {
-            let mut marker = dom.text_content(id);
+            let mut marker = dom.dom_text(id);
             let last_backtick = marker.rfind('`').map(|pos| pos + 1).unwrap_or(0);
             if last_backtick > 0 {
                 // 把 ` 后面的字符挪到 info 节点
@@ -765,12 +795,12 @@ fn gen_span_ir(dom: &mut Dom, id: NodeId, data_type: &str, builder: &mut AstBuil
             return true;
         }
         "code-block-info" => {
-            let info = dom.text_content(id).replace(ZWSP, "");
+            let info = dom.dom_text(id).replace(ZWSP, "");
             builder.push(json!({"Type": "NodeCodeBlockFenceInfoMarker", "Data": info}));
             return true;
         }
         "code-block-close-marker" => {
-            let mut marker = dom.text_content(id);
+            let mut marker = dom.dom_text(id);
             let last_backtick = marker.rfind('`').map(|pos| pos + 1).unwrap_or(0);
             if last_backtick > 0 {
                 marker.truncate(last_backtick);
@@ -788,7 +818,7 @@ fn gen_span_ir(dom: &mut Dom, id: NodeId, data_type: &str, builder: &mut AstBuil
         }
         "heading-marker" => {
             // 插入符在标记里时，把它挪到标记后面
-            let text = dom.text_content(id);
+            let text = dom.dom_text(id);
             if text.contains(CARET) {
                 let caret = dom.push_text(CARET);
                 dom.insert_after(id, caret);

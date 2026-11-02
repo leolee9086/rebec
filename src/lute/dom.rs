@@ -223,6 +223,40 @@ impl Dom {
         }
     }
 
+    /// 对应 Go 的 `util.DomText`（`util/html.go:235-249`）：取子树文本，
+    /// 但**跳过** `data-render` 是 1 或 2 的子树（浮动工具栏、代码块预览等）。
+    ///
+    /// 不跳过的话，数学公式那种「一份标记 + 一份预览」的结构会把内容算两遍，
+    /// `$foo$` 会变成 `$foofoo$`。
+    pub fn dom_text(&self, id: NodeId) -> String {
+        let mut out = String::new();
+        if self.nodes[id].kind == NodeKind::Text {
+            out.push_str(&self.nodes[id].data);
+            return out;
+        }
+        for &child in &self.nodes[id].children {
+            self.collect_dom_text(child, &mut out);
+        }
+        out
+    }
+
+    fn collect_dom_text(&self, id: NodeId, out: &mut String) {
+        if let Some(render) = self.attr(id, "data-render") {
+            if render == "1" || render == "2" {
+                return;
+            }
+        }
+        match self.nodes[id].kind {
+            NodeKind::Text => out.push_str(&self.nodes[id].data),
+            NodeKind::Element | NodeKind::Document => {
+                for &child in &self.nodes[id].children {
+                    self.collect_dom_text(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// 序列化回 HTML，用来核对“解析再输出”是否稳定。
     pub fn to_html(&self, id: NodeId) -> String {
         let mut out = String::new();

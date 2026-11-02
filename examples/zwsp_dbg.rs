@@ -20,6 +20,17 @@ fn main() {
             println!("OUT ZWSP: {}", count(&dom));
             println!("OUT: {dom:?}");
         }
+        "domast" => {
+            println!("{}", engine.vditor_dom_to_ast(&input));
+        }
+        "irast" => {
+            println!("{}", engine.vditor_ir_dom_to_ast(&input));
+        }
+        "ir2md" => {
+            let md = engine.vditor_ir_dom_to_md_debug(&input);
+            println!("OUT ZWSP: {}", count(&md));
+            println!("OUT: {md:?}");
+        }
         "dom2md" => {
             let md = engine.vditor_dom_to_md_debug(&input);
             println!("IN  ZWSP: {}", count(&input));
