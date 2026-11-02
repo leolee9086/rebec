@@ -1378,17 +1378,37 @@ fn previous_node_text(node: &Value) -> String {
     String::new()
 }
 
-/// 对应 isLastNode：这个节点是不是文档里最后一个节点。
+/// 对应 isLastNode：沿祖先链找到「父节点是文档」的那一层，再和文档的最后一个子节点比。
 ///
-/// 沿祖先链往上看：自己没下一个兄弟、且所有祖先也都没下一个兄弟，才算最后一个。
+/// 注意它**不看中间层的兄弟**：代码块后面跟着别的段落时，只要整个列表项
+/// 是最外层的最后一个块，这里就返回真。
 fn is_last_node(node: &Value, ancestors: &[&Value]) -> bool {
+    let Some(parent) = ancestors.last() else {
+        return true;
+    };
     if sibling_after(node, ancestors).is_some() {
         return false;
     }
+    let parent_type = parent.get("Type").and_then(Value::as_str).unwrap_or("");
+    if parent_type == "NodeDocument" {
+        return document_last_child(ancestors).is_some_and(|last| std::ptr::eq(last, node));
+    }
     for index in (0..ancestors.len()).rev() {
-        if sibling_after(ancestors[index], &ancestors[..index]).is_some() {
-            return false;
+        let upper_type = if index == 0 {
+            None
+        } else {
+            ancestors[index - 1].get("Type").and_then(Value::as_str)
+        };
+        if index == 0 || upper_type == Some("NodeDocument") {
+            let candidate = ancestors[index];
+            return document_last_child(ancestors)
+                .is_some_and(|last| std::ptr::eq(last, candidate));
         }
     }
     true
+}
+
+/// 文档节点的最后一个子节点（ancestors[0] 就是文档）。
+fn document_last_child<'a>(ancestors: &[&'a Value]) -> Option<&'a Value> {
+    ancestors.first()?.get("Children")?.as_array()?.last()
 }

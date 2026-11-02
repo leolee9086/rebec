@@ -55,7 +55,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | vditor   | 2098   | 2197   | 0    |
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
-| format   | 0      | 2181   | 15   |
+| format   | 0      | 2195   | 1    |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -140,7 +140,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 实现顺序按两个使用方的需要排：`VditorDOM2Md`（Vditor 的 getValue）、`SpinVditorDOM`（编辑态）、
 `Format`、`HTML2Md`，最后是思源的 BlockDOM。每个都要先读完整 Go 源码再写，不猜。
 
-### Format 渲染器：2181/2196
+### Format 渲染器：2195/2196
 
 `src/lute/format.rs` 已实现的：文档/段落/文本、标题（含 setext 与 ID）、列表与列表项、
 引用块、代码块与行内代码、数学块与行内数学、链接族（引用式自己拼 label）、
