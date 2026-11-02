@@ -472,6 +472,14 @@ len=17 NodeText("b ") NodeStrong("strong",len=6) NodeText(" im")
 它的子树总共 12 = 6 + 标记 `**`×2 + 内容 `|`(2)。
 对应的改法：强调类（em/strong/del）的节点也要带 `Data` = 标签名。
 之前只给 `NodeCodeSpan` 和 `NodeInlineMath` 加过，漏了这一类。
+### 两个仓库的测试现状（实测）
+
+- `cargo test --release`（rebec）：**6 passed**，包括 CommonMark 一致性、extended 配置、
+  direct JSON 与树两种路径互相印证。
+- `pnpm test`（dsh-session-sy）：它的脚本就是 `cargo test --release --manifest-path ../rebec/Cargo.toml`，
+  同样 6 passed。所以那一行不是重复，是适配器仓库把引擎测试当成自己的前提。
+- `pnpm smoke`（dsh-session-sy）：输出 `addon 解析 = NodeDocument` 与 `bin 解析 = NodeDocument`，
+  说明 NAPI 插件和命令行二进制两条路都能跑通。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
