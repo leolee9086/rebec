@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 2137   | 60   |
+| vditor2md | 0     | 2144   | 53   |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,7 +163,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：2137/2197
+### vditor2md 进度：2144/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
@@ -329,6 +329,24 @@ rebec 这边对应给 `NodeCodeSpan` 补 `Data: "code"`、给 `NodeInlineMath` �
 这和我推不下去的地方一致：**纸面推演到不了，得用探针**。
 现成的路子是把 `D:/dev/lute-probe` 里再加一个导出函数，把 `adjustVditorDOM`
 之后的 DOM 直接序列化出来（而不是只看我们自己的解析结果）。
+### 探针新增能力：能把 adjustVditorDOM 之后的 DOM 打出来
+
+`D:/dev/lute-probe/debug_probe2.go` 里的 `DebugAdjustedVditorDOM`：
+跑完预处理和 `adjustVditorDOM`，把调整前后的 DOM 都序列化出来。
+调用方式：`D:/dev/dsh-session-sy/tools/sycheck/renderprobe/tablewidth.exe "<markdown>"`。
+
+靠它查到：输入 `- - ` 时，Go 调整后的 DOM 里内层 `li` **被包了一层 `<p>`**：
+
+```
+<ul><li><ul><li><p>​</p></li></ul></li></ul>
+```
+
+这一步就是 `adjustVditorDOMListItemInP`（vditor_wysiwyg.go:759-784）里
+「li 下的非容器块子节点用 p 包起来」。rebec 已经补上（`adjust_list_item_in_p` + `wrap_in_paragraph`），
+顺带给 `Dom` 加了 `push_element`。2137 → 2143。
+
+还没做的部分：同一个函数里 `listItemEnter` 那条分支（处理插入符位置），
+以及 li 上 `data-node-id` 重复时重新生成 id 那两条。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

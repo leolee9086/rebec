@@ -807,6 +807,9 @@ fn adjust_vditor_dom(dom: &mut Dom, root: NodeId) {
         adjust_vditor_dom_list_tight(dom, child);
     }
     for child in dom.children(root).to_vec() {
+        adjust_list_item_in_p(dom, child);
+    }
+    for child in dom.children(root).to_vec() {
         adjust_vditor_dom_list_list(dom, child);
     }
 }
@@ -1222,4 +1225,46 @@ fn is_tight_list(dom: &Dom, list: NodeId) -> &'static str {
         }
     }
     "true"
+}
+
+/// 容器块：这些直接待在 li 下面，不用包 p。
+fn is_container_block(tag: &str) -> bool {
+    matches!(tag, "p" | "blockquote" | "ul" | "ol" | "div" | "table")
+}
+
+/// 对应 adjustVditorDOMListItemInP 里那段：li 下的行级内容要用 `<p>` 包起来。
+///
+/// Go 那边还有一条 `listItemEnter` 的分支（处理插入符位置），这里没做。
+fn adjust_list_item_in_p(dom: &mut Dom, id: NodeId) {
+    if dom.kind(id) == NodeKind::Element && dom.tag(id) == "li" {
+        let children = dom.children(id).to_vec();
+        let mut run: Vec<NodeId> = Vec::new();
+        for child in children {
+            let is_element = dom.kind(child) == NodeKind::Element;
+            let keep_going = !is_element || !is_container_block(dom.tag(child));
+            if keep_going {
+                run.push(child);
+                continue;
+            }
+            if !run.is_empty() {
+                wrap_in_paragraph(dom, id, &run);
+                run.clear();
+            }
+        }
+        if !run.is_empty() {
+            wrap_in_paragraph(dom, id, &run);
+        }
+    }
+    for child in dom.children(id).to_vec() {
+        adjust_list_item_in_p(dom, child);
+    }
+}
+
+/// 把一串兄弟节点包进新的 `<p>`，插在第一个节点前面。
+fn wrap_in_paragraph(dom: &mut Dom, parent: NodeId, run: &[NodeId]) {
+    let p = dom.push_element("p", Vec::new());
+    dom.insert_before(run[0], p);
+    for &node in run {
+        dom.append_child(p, node);
+    }
 }

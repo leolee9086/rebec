@@ -161,10 +161,13 @@ impl<'a> FormatRenderer<'a> {
                     .unwrap_or(true);
                 if after_task_marker
                     && self.last_out.ends_with(' ')
-                    && list_data_of_ancestor(ancestors, 2)
-                        .and_then(|data| data.get("Typ"))
-                        .and_then(Value::as_u64)
-                        == Some(3)
+                    && ancestors.iter().any(|ancestor| {
+                        ancestor
+                            .get("ListData")
+                            .and_then(|data| data.get("Typ"))
+                            .and_then(Value::as_u64)
+                            == Some(3)
+                    })
                     && tokens.first() == Some(&b' ')
                 {
                     tokens.remove(0);

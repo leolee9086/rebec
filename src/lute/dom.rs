@@ -133,6 +133,17 @@ impl Dom {
         self.nodes[parent].children.insert(0, child);
     }
 
+    /// 新建一个元素节点（还没挂到树上）。
+    pub fn push_element(&mut self, name: &str, attrs: Vec<(String, String)>) -> NodeId {
+        self.push_node(DomNode {
+            kind: NodeKind::Element,
+            name: name.to_string(),
+            attrs,
+            children: Vec::new(),
+            parent: None,
+            data: String::new(),
+        })
+    }
     /// 新建一个文本节点（还没挂到树上）。
     pub fn push_text(&mut self, data: &str) -> NodeId {
         self.push_node(DomNode {
