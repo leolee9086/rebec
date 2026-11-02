@@ -20,3 +20,5 @@ tools/jsprobe/diff-*.json
 # Go 基准（43 MB，随时可用 renderprobe 重生）
 tools/jsprobe/go-default-2197.json
 tools/jsprobe/go-siyuan-2197.json
+tools/jsprobe/_patch_*.cjs
+tools/jsprobe/_notes*.cjs
