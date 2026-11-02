@@ -309,6 +309,26 @@ rebec 这边对应给 `NodeCodeSpan` 补 `Data: "code"`、给 `NodeInlineMath` �
 零宽空格占 0 列；我原来按“非 ASCII 算 2”处理，每个零宽空格就多算 2 格。
 把 `text_display_width` 里零宽字符（U+200B/200C/200D/FEFF）改成 0 之后，
 表格列宽这一整组 2110 → 2120 全部对上了。
+### 空列表项（#174/#187）：已知现象，成因未定
+
+输入 `- - `（两层嵌套的空列表项），Go 的 `vditor2md` 输出 `-
+`，我们输出 `- -
+`。
+
+用 `dom_dbg --ast` 看到的 DOM 是：
+
+```
+<ul><li><ul><li>​</li></ul></li></ul>   （内层 li 里只有一个零宽空格）
+```
+
+我推过一遍 Go 的 `searchEmptyNodes`：内层 `ul` 只有在
+`FirstChild.FirstChild == nil` 时才会因为 `DomText` 为空被删掉，
+而那个零宽空格文本节点在 Go 的规则下**也不会**被当成空节点删掉
+（它不是空格，`TrimRight` 去不掉）。所以按代码推，Go 也应该保留内层列表。
+
+这和我推不下去的地方一致：**纸面推演到不了，得用探针**。
+现成的路子是把 `D:/dev/lute-probe` 里再加一个导出函数，把 `adjustVditorDOM`
+之后的 DOM 直接序列化出来（而不是只看我们自己的解析结果）。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
