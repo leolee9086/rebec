@@ -628,6 +628,28 @@ RenderJSON 补齐之后重跑：
 | format | 2195/2196（1 条 Lute panic） |
 | vditor2md | 2176/2197 |
 | **json** | **2197/2197** |
+### Spin 全量实测（`examples/spin_cases.rs`）
+
+之前只用单个样例对过（`foo **bar** baz` 那四个输出一致），现在上全量：
+
+| 列 | 通过 |
+|---|---|
+| spinVditor | 1758/2197 |
+| spinIr | 1365/2197 |
+| spinSv | 1697/2197 |
+
+跑法：`spin_cases.exe <cases.json>` 产出 `rebec-spin-2197.json`，
+再用 `compare_col.cjs go-default-2197.json rebec-spin-2197.json <列> <同名列> 0`。
+
+**说明单个样例能对上不等于实现对了。** 之前说「SPIN 逐字节一致」只代表那一条，
+这三列才是真实水平。
+
+已知成因方向：
+- spinVditor 的管道是 DOM → Md → Md2VditorDOM，第一步本身还有 21 条不通（vditor2md 2176），
+  但 439 条差异远比 21 多，说明还有别的环节。
+- 插入符的处理（`<wbr>` ↔ `‸`）是第一嫌疑：Go 在 Spin 入口替换一次、出口再替换一次，
+  中间那次 md 往返里插入符可能被别的地方吞掉。
+- spinIr 差异最大（832），和已知的 `genASTByVditorIRDOM` 缺失一致。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
