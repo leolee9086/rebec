@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 2144   | 53   |
+| vditor2md | 0     | 2147   | 50   |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,7 +163,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：2144/2197
+### vditor2md 进度：2147/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
@@ -347,6 +347,14 @@ rebec 这边对应给 `NodeCodeSpan` 补 `Data: "code"`、给 `NodeInlineMath` �
 
 还没做的部分：同一个函数里 `listItemEnter` 那条分支（处理插入符位置），
 以及 li 上 `data-node-id` 重复时重新生成 id 那两条。
+### 脚注：按 Go 的两处分支补上（2144 → 2147）
+
+- `span[data-type=footnotes-ref]` → 直接在 AST 里放一个 `NodeText`，内容是 `[label]`
+  （`vditor_wysiwyg.go:1573-1580`）。
+- `div[data-type=footnotes-block]` → 对 `ol` 下每个 `li`：
+  序列化回 HTML，包成 `<ol data-type="footnotes-defs-ol">` 再递归跑一遍 DOM→Md，
+  砍掉开头的 `"1. "`，之后每行缩进 4 格，拼成 `[label]: ...` 挂 `NodeText`
+  （`vditor_wysiwyg.go:916-948`）。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

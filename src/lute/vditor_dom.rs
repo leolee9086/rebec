@@ -139,6 +139,38 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 // 套了段落收尾会多写一个换行，渲染出来就是多一个空行
                 let text_content = dom.text_content(id);
                 builder.push(json!({"Type": "NodeText", "Data": text_content}));
+            } else if data_type == "footnotes-block" {
+                // 对应 vditor_wysiwyg.go:916-948：每个 li 单独转成 markdown，
+                // 去掉开头的 "1. "，后续行统一缩进 4 格，再拼成 [label]: ...
+                let Some(ol) = dom.first_child(id) else {
+                    return;
+                };
+                if dom.kind(ol) != NodeKind::Element || dom.tag(ol) != "ol" {
+                    return;
+                }
+                for li in dom.children(ol).to_vec() {
+                    if dom.kind(li) != NodeKind::Element {
+                        continue;
+                    }
+                    let label = dom.attr(li, "data-marker").unwrap_or("").to_string();
+                    let li_html = dom.to_html(li);
+                    let wrapped = format!("<ol data-type=\"footnotes-defs-ol\">{li_html}</ol>");
+                    let md = vditor_dom_to_md(&wrapped, options);
+                    // 去掉列表项标记符 "1. "
+                    let body = if md.len() > 3 { &md[3..] } else { "" };
+                    let mut indented = String::new();
+                    for (index, line) in body.split('\n').enumerate() {
+                        if index > 0 {
+                            indented.push_str("    ");
+                        }
+                        indented.push_str(line);
+                        indented.push('\n');
+                    }
+                    builder.push(json!({
+                        "Type": "NodeText",
+                        "Data": format!("[{label}]: {indented}"),
+                    }));
+                }
             } else if data_type == "toc-block" {
                 builder.push(json!({"Type": "NodeToC", "Data": ""}));
             } else {
@@ -454,6 +486,12 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 }
                 "html-inline" => {
                     builder.push(json!({"Type": "NodeInlineHTML", "Data": code_tokens}));
+                }
+                "footnotes-ref" => {
+                    // 脚注引用直接就是一个文本节点：[label]
+                    // （对应 vditor_wysiwyg.go:1573-1580）
+                    let label = dom.attr(id, "data-footnotes-label").unwrap_or("");
+                    builder.push(json!({"Type": "NodeText", "Data": format!("[{label}]")}));
                 }
                 "code-inline" | "html-entity" => {
                     builder.push(json!({"Type": "NodeText", "Data": code_tokens}));
