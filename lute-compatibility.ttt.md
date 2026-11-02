@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 2148   | 49   |
+| vditor2md | 0     | 2168   | 29   |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,7 +163,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：2148/2197
+### vditor2md 进度：2168/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
@@ -404,6 +404,23 @@ Go 的 v2md 在 `lu` 和 `$` 之间有一个空行、我们没有；末尾那一
 `spin_vditor_ir_dom` 上已经加了注释说明它现在不能用。
 `SPINIR` 有个差异（Go 是 `<strong data-newline="1">bar</strong>`，我们把整个 strong 又套了一层），
 但那属于 `Md2VditorIRDOM` 的老问题，跟 Spin 这层管道无关。
+### 两个大发现（2148 → 2168）
+
+**一、公开的 `VditorDOM2Md` 会先删掉所有零宽空格**（`vditor_wysiwyg.go:83-88`）：
+进内部实现前删一次，出来之后再删一次。这一步影响很大：`<li>ZWSP</li>` 删掉之后
+就是个空列表项，空列表项不输出任何东西，整段嵌套列表塔缩成一根 `-`。
+
+这条把之前“空列表项”那组解开了——**根本不是渲染器的问题**，是入口少了预处理。
+之前我沿 `renderListItem` → `renderList` 的 Writer 栈推了四层，全白推。
+教训：拿不准时先看公开入口包了什么，别一上来就钻渲染器。
+
+验证方式：把调整前后的 DOM 分别直接喂给探针的 `VditorDOM2Md`，
+未调整的给 `-`、已调整的给 `- -`，说明入口的 ZWSP 预处理才是分水岭。
+
+**二、脚注引用在 DOM 里是 `<sup>`，不是 `<span>`**：
+`<sup data-type="footnotes-ref" data-footnotes-label="^label">1</sup>`。
+我一开始把分支写在 span 的 match 里，所以从没命中过。
+改成与标签无关的判断（看 data-type）之后就对了。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

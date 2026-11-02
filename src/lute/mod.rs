@@ -261,8 +261,14 @@ impl Lute {
     }
 
     /// 对应 `VditorDOM2Md`：Vditor DOM → markdown。
+    ///
+    /// 注意 Go 的公开入口会把零宽空格**在进内部实现前全部删掉**，出来之后再删一次
+    /// （`vditor_wysiwyg.go:83-88`）。这一步影响很大：`<li>ZWSP</li>` 删掉之后
+    /// 就是个空列表项，空列表项不输出任何东西，整段嵌套列表会塔缩成一根 `-`。
     pub fn vditor_dom_to_md(&self, dom: &str) -> String {
-        vditor_dom::vditor_dom_to_md(dom, &self.render_options)
+        let stripped = dom.replace(vditor::ZWSP, "");
+        let markdown = vditor_dom::vditor_dom_to_md(&stripped, &self.render_options);
+        markdown.replace(vditor::ZWSP, "")
     }
     /// 只做 Vditor DOM → AST，不渲染。调试用。
     pub fn vditor_dom_to_ast(&self, dom: &str) -> serde_json::Value {

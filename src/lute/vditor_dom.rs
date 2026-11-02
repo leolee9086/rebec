@@ -125,6 +125,14 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
         return;
     }
 
+    // 脚注引用是个文本节点 [label]，与标签无关（DOM 里是 `<sup data-type="footnotes-ref">`）。
+    // 对应 vditor_wysiwyg.go:1573-1580。
+    if data_type == "footnotes-ref" {
+        let label = dom.attr(id, "data-footnotes-label").unwrap_or("");
+        builder.push(json!({"Type": "NodeText", "Data": format!("[{label}]")}));
+        return;
+    }
+
     let tag = dom.tag(id).to_string();
     match tag.as_str() {
         "div" => {
