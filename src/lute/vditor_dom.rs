@@ -70,6 +70,7 @@ pub fn vditor_dom_to_md(html: &str, options: &RenderOptions) -> String {
     cleaned = cleaned.replace("    \n", "  \n");
 
     let (mut dom, root) = parse_html(&cleaned);
+    adjust_vditor_dom(&mut dom, root);
     let mut builder = AstBuilder::new();
     for child in dom.children(root).to_vec() {
         gen_ast(&mut dom, child, &mut builder, options);
@@ -585,4 +586,312 @@ fn list_has_task_item(dom: &Dom, id: NodeId) -> bool {
                 .any(|&grand| dom.kind(grand) == NodeKind::Element && dom.tag(grand) == "input")
                 || has_input(dom, child))
     })
+}
+
+// ---------- adjustVditorDOM ----------
+//
+// 对应 vditor_wysiwyg.go:175-234 那串结构修正。目前实现了前五步，
+// 还没做的（adjustVditorDOMListTight0 / adjustVditorDOMListItemInP / removeCodeCode /
+// adjustVditorDOMCodeA / adjustTag / mergeSameStrong / adjustTableCode / adjustMath /
+// adjustNoscriptImg / adjustBlockInTable）在笔记里列着。
+
+fn adjust_vditor_dom(dom: &mut Dom, root: NodeId) {
+    remove_empty_nodes(dom, root);
+    remove_highlight_js_spans(dom, root);
+    remove_wbr(dom, root);
+
+    for child in dom.children(root).to_vec() {
+        merge_vditor_dom_list(dom, child);
+    }
+    for child in dom.children(root).to_vec() {
+        adjust_vditor_dom_list_list(dom, child);
+    }
+}
+
+/// 对应 isInline：这些标签算行级，它们旁边的空白要保留。
+fn is_inline(dom: &Dom, id: Option<NodeId>) -> bool {
+    let Some(id) = id else {
+        return false;
+    };
+    if dom.kind(id) != NodeKind::Element {
+        // 文本/注释节点的 DataAtom 是 0，Go 那边算行级
+        return true;
+    }
+    matches!(
+        dom.tag(id),
+        "code"
+            | "strong"
+            | "b"
+            | "em"
+            | "i"
+            | "mark"
+            | "sup"
+            | "sub"
+            | "del"
+            | "s"
+            | "strike"
+            | "a"
+            | "img"
+            | "u"
+            | "kbd"
+            | "span"
+    )
+}
+
+/// 对应 prefixSpaces：开头连续的半角空格或 nbsp。
+fn prefix_spaces(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch == ' ' || ch == ' ' {
+            out.push(' ');
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// 对应 suffixSpaces：结尾连续的半角空格或 nbsp。
+fn suffix_spaces(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars().rev() {
+        if ch == ' ' || ch == ' ' {
+            out.push(' ');
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn remove_empty_nodes(dom: &mut Dom, root: NodeId) {
+    let mut empties: Vec<NodeId> = Vec::new();
+    for child in dom.children(root).to_vec() {
+        search_empty_nodes(dom, child, &mut empties);
+    }
+    for id in empties {
+        dom.unlink(id);
+    }
+}
+
+fn search_empty_nodes(dom: &mut Dom, id: NodeId, empties: &mut Vec<NodeId>) {
+    const ZWSP: char = '​';
+    const CARET: char = '‸';
+
+    let kind = dom.kind(id);
+    let tag = if kind == NodeKind::Element {
+        dom.tag(id).to_string()
+    } else {
+        String::new()
+    };
+
+    if kind == NodeKind::Text || kind == NodeKind::Comment {
+        let prev = dom.previous_sibling(id);
+        let next = dom.next_sibling(id);
+        let parent = dom.parent(id);
+        if is_inline(dom, prev) || is_inline(dom, next) || is_inline(dom, parent) {
+            // 前后是行级节点时保留这段空白
+            if kind == NodeKind::Text
+                && prev.is_some_and(|prev| dom.kind(prev) == NodeKind::Element && dom.tag(prev) == "strong")
+            {
+                // 前节点是加粗时去掉两头的 ZWSP
+                let data = dom.nodes[id].data.trim_start_matches(ZWSP).to_string();
+                let data = data.trim_end_matches(ZWSP).to_string();
+                dom.nodes[id].data = data;
+            }
+        } else if kind == NodeKind::Text {
+            let mut data = dom.nodes[id].data.trim_matches(' ').to_string();
+            while data.contains("\n\n") {
+                data = data.replace("\n\n", "");
+            }
+            if data.is_empty() {
+                empties.push(id);
+                return;
+            }
+            dom.nodes[id].data = data;
+        }
+
+        if let Some(parent) = dom.parent(id) {
+            if dom.kind(parent) == NodeKind::Element
+                && matches!(dom.tag(parent), "ol" | "ul" | "li")
+            {
+                let next_is_text_or_list = dom.next_sibling(id).is_none_or(|next| {
+                    dom.kind(next) == NodeKind::Text
+                        || (dom.kind(next) == NodeKind::Element && dom.tag(next) == "ul")
+                });
+                if next_is_text_or_list || dom.nodes[id].data.trim().is_empty() {
+                    let trimmed = dom.nodes[id].data.trim_end_matches(['\n', '\t', ' ']).to_string();
+                    dom.nodes[id].data = trimmed;
+                }
+            }
+            if dom.kind(parent) == NodeKind::Element
+                && matches!(dom.tag(parent), "table" | "thead" | "tbody" | "tr")
+            {
+                let trimmed = dom.nodes[id].data.trim().to_string();
+                dom.nodes[id].data = trimmed;
+            }
+        }
+        if dom.nodes[id].data.is_empty() {
+            empties.push(id);
+        }
+        if kind == NodeKind::Comment {
+            empties.push(id);
+        }
+        return;
+    }
+
+    if kind != NodeKind::Element {
+        return;
+    }
+
+    if tag == "span" {
+        // 行级标记节点的最后一个孩子是 br 时，把它挪到标记节点后面
+        if let Some(last) = dom.children(id).last().copied() {
+            if dom.kind(last) == NodeKind::Element && dom.tag(last) == "br" {
+                dom.insert_after(id, last);
+            }
+        }
+    } else if matches!(tag.as_str(), "strong" | "b" | "em" | "i" | "del" | "s" | "strike" | "mark") {
+        if let Some(first) = dom.first_child(id) {
+            if dom.kind(first) == NodeKind::Element && dom.tag(first) == "br" {
+                empties.push(first);
+            } else if dom.kind(first) == NodeKind::Text
+                && !prefix_spaces(&dom.nodes[first].data).is_empty()
+            {
+                let data = format!("{ZWSP}{}", dom.nodes[first].data);
+                dom.nodes[first].data = data;
+            }
+        }
+        if let Some(last) = dom.children(id).last().copied() {
+            if dom.kind(last) == NodeKind::Element && dom.tag(last) == "br" {
+                empties.push(last);
+            } else if dom.kind(last) == NodeKind::Text
+                && !suffix_spaces(&dom.nodes[last].data).is_empty()
+            {
+                if let Some(first) = dom.first_child(id) {
+                    let data = format!("{}{ZWSP}", dom.nodes[first].data);
+                    dom.nodes[first].data = data;
+                }
+            }
+        }
+    }
+
+    for child in dom.children(id).to_vec() {
+        search_empty_nodes(dom, child, empties);
+    }
+
+    if tag == "ol" || tag == "ul" {
+        if dom.attr(id, "data-type") == Some("footnotes-defs-ol") {
+            return;
+        }
+        let first_grand = dom
+            .first_child(id)
+            .and_then(|first| dom.first_child(first));
+        if let Some(first_grand) = first_grand {
+            if !(dom.kind(first_grand) == NodeKind::Element && dom.tag(first_grand) == "input") {
+                return;
+            }
+        }
+        if dom.text_content(id).is_empty() {
+            empties.push(id);
+        }
+    }
+    let _ = CARET;
+}
+
+/// 对应 removeHighlightJSSpans：把 highlight.js 生成的 span 换成纯文本。
+fn remove_highlight_js_spans(dom: &mut Dom, root: NodeId) {
+    let mut spans: Vec<NodeId> = Vec::new();
+    for child in dom.children(root).to_vec() {
+        hljs_spans(dom, child, &mut spans);
+    }
+    for id in spans {
+        dom.unlink(id);
+    }
+}
+
+fn hljs_spans(dom: &mut Dom, id: NodeId, spans: &mut Vec<NodeId>) {
+    if dom.kind(id) == NodeKind::Element
+        && dom.tag(id) == "span"
+        && dom.attr(id, "class").is_some_and(|class| class.starts_with("hljs-"))
+    {
+        spans.push(id);
+        // 先把子树的文字原样插到它前面，再删掉它
+        let text = dom.text_content(id);
+        let node = dom.push_text(&text);
+        dom.insert_before(id, node);
+    }
+    for child in dom.children(id).to_vec() {
+        hljs_spans(dom, child, spans);
+    }
+}
+
+/// 对应 removeWbr：只删带 data-v- 前缀属性的 wbr。
+fn remove_wbr(dom: &mut Dom, root: NodeId) {
+    let mut targets: Vec<NodeId> = Vec::new();
+    for child in dom.children(root).to_vec() {
+        search_wbr(dom, child, &mut targets);
+    }
+    for id in targets {
+        dom.unlink(id);
+    }
+}
+
+fn search_wbr(dom: &Dom, id: NodeId, targets: &mut Vec<NodeId>) {
+    if dom.kind(id) == NodeKind::Element
+        && dom.tag(id) == "wbr"
+        && dom.nodes[id]
+            .attrs
+            .iter()
+            .any(|(key, _)| key.starts_with("data-v-"))
+    {
+        targets.push(id);
+    }
+    for child in dom.children(id).to_vec() {
+        search_wbr(dom, child, targets);
+    }
+}
+
+/// 对应 mergeVditorDOMList0：相邻同类列表且后一个没有任何属性时并成一个。
+fn merge_vditor_dom_list(dom: &mut Dom, id: NodeId) {
+    if dom.kind(id) == NodeKind::Element && matches!(dom.tag(id), "ul" | "ol") {
+        if let Some(next) = dom.next_sibling(id) {
+            let same_tag = dom.kind(next) == NodeKind::Element && dom.tag(next) == dom.tag(id);
+            if same_tag && dom.nodes[next].attrs.len() == 1 {
+                for child in dom.children(next).to_vec() {
+                    dom.append_child(id, child);
+                }
+                dom.unlink(next);
+            }
+        }
+    }
+    for child in dom.children(id).to_vec() {
+        merge_vditor_dom_list(dom, child);
+    }
+}
+
+/// 对应 adjustVditorDOMListList：浏览器生成的 ul.ul 要调成 ul.li.ul。
+fn adjust_vditor_dom_list_list(dom: &mut Dom, id: NodeId) {
+    if dom.kind(id) != NodeKind::Element {
+        return;
+    }
+    let tag = dom.tag(id).to_string();
+    if !matches!(tag.as_str(), "ul" | "ol" | "li") {
+        return;
+    }
+    if tag == "ul" || tag == "ol" {
+        if let Some(parent) = dom.parent(id) {
+            if dom.kind(parent) == NodeKind::Element
+                && matches!(dom.tag(parent), "ul" | "ol")
+            {
+                if let Some(previous) = dom.previous_sibling(id) {
+                    dom.unlink(id);
+                    dom.append_child(previous, id);
+                }
+            }
+        }
+    }
+    for child in dom.children(id).to_vec() {
+        adjust_vditor_dom_list_list(dom, child);
+    }
 }

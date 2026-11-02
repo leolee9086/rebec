@@ -133,6 +133,34 @@ impl Dom {
         self.nodes[parent].children.insert(0, child);
     }
 
+    /// 新建一个文本节点（还没挂到树上）。
+    pub fn push_text(&mut self, data: &str) -> NodeId {
+        self.push_node(DomNode {
+            kind: NodeKind::Text,
+            name: String::new(),
+            attrs: Vec::new(),
+            children: Vec::new(),
+            parent: None,
+            data: data.to_string(),
+        })
+    }
+
+    /// 把 child 插到 anchor 前面（同一个父节点）。
+    pub fn insert_before(&mut self, anchor: NodeId, child: NodeId) {
+        let Some(parent) = self.nodes[anchor].parent else {
+            return;
+        };
+        if let Some(old) = self.nodes[child].parent {
+            self.nodes[old].children.retain(|&item| item != child);
+        }
+        self.nodes[child].parent = Some(parent);
+        let index = self.nodes[parent]
+            .children
+            .iter()
+            .position(|&item| item == anchor)
+            .unwrap_or(0);
+        self.nodes[parent].children.insert(index, child);
+    }
     /// 把 child 插到 anchor 后面（同一个父节点）。
     pub fn insert_after(&mut self, anchor: NodeId, child: NodeId) {
         let Some(parent) = self.nodes[anchor].parent else {
@@ -452,6 +480,21 @@ pub fn unescape_entities(input: &str) -> String {
             "quot" => Some('"'),
             "apos" => Some('\''),
             "nbsp" => Some('\u{a0}'),
+            "ZeroWidthSpace" => Some('\u{200b}'),
+            "zwnj" => Some('\u{200c}'),
+            "zwj" => Some('\u{200d}'),
+            "thinsp" => Some('\u{2009}'),
+            "ensp" => Some('\u{2002}'),
+            "emsp" => Some('\u{2003}'),
+            "hellip" => Some('\u{2026}'),
+            "mdash" => Some('\u{2014}'),
+            "ndash" => Some('\u{2013}'),
+            "lsquo" => Some('\u{2018}'),
+            "rsquo" => Some('\u{2019}'),
+            "ldquo" => Some('\u{201c}'),
+            "rdquo" => Some('\u{201d}'),
+            "middot" => Some('\u{00b7}'),
+            "times" => Some('\u{00d7}'),
             _ => entity.strip_prefix('#').and_then(|number| {
                 let code = if let Some(hex) = number.strip_prefix('x').or(number.strip_prefix('X')) {
                     u32::from_str_radix(hex, 16).ok()?
