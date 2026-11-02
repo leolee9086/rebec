@@ -20,6 +20,7 @@ pub mod space;
 pub mod vditor;
 pub mod vditor_dom;
 pub mod vditor_ir;
+pub mod vditor_ir_dom;
 pub mod vditor_sv;
 
 use std::collections::HashMap;
@@ -306,9 +307,19 @@ impl Lute {
     pub fn spin_vditor_ir_dom(&self, dom: &str) -> String {
         let text = dom.replace(vditor::FRONT_END_CARET, &vditor::CARET.to_string());
         // 同 SpinVditorDOM：走内部那个不删 ZWSP 的转换（`vditor_ir.go:85-140`）。
-        let markdown = vditor_dom::vditor_dom_to_md(&text, &self.render_options);
+        let markdown = vditor_ir_dom::vditor_ir_dom_to_md(&text, &self.render_options);
         let output = self.md2vditor_ir_dom(&markdown);
         output.replace(vditor::CARET, vditor::FRONT_END_CARET)
+    }
+
+    /// 对应 `VditorIRDOM2Md`：Vditor 即时渲染 DOM → markdown。
+    ///
+    /// 公开入口和 `VditorDOM2Md` 一样，进内部实现前后各删一次零宽空格
+    /// （`vditor_ir.go:78-83`）。
+    pub fn vditor_ir_dom_to_md(&self, dom: &str) -> String {
+        let stripped = dom.replace(vditor::ZWSP, "");
+        let markdown = vditor_ir_dom::vditor_ir_dom_to_md(&stripped, &self.render_options);
+        markdown.replace(vditor::ZWSP, "")
     }
 
     /// 对应 `SpinVditorSVDOM`：注意它吃的是 **markdown**，不是 DOM。

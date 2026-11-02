@@ -17,18 +17,18 @@ const FRONT_END_CARET: &str = "<wbr>";
 /// AST 构造器：用栈维护“当前该往谁身上挂孩子”。
 ///
 /// Lute 用的是 tree.Context.Tip 加 defer ParentTip()，这里用显式的 enter/leave。
-struct AstBuilder {
+pub(super) struct AstBuilder {
     stack: Vec<Value>,
 }
 
 impl AstBuilder {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             stack: vec![json!({"Type": "NodeDocument", "Children": []})],
         }
     }
 
-    fn push(&mut self, node: Value) {
+    pub(super) fn push(&mut self, node: Value) {
         let tip = self.stack.last_mut().expect("栈底永远在");
         if let Some(children) = tip.get_mut("Children").and_then(Value::as_array_mut) {
             children.push(node);
@@ -36,7 +36,7 @@ impl AstBuilder {
     }
 
     /// 进入一个新节点：先挂上去，再把它当成新的栈顶。
-    fn enter(&mut self, node: Value) {
+    pub(super) fn enter(&mut self, node: Value) {
         self.push(node);
         let tip = self.stack.last_mut().expect("栈底永远在");
         let taken = tip
@@ -47,7 +47,12 @@ impl AstBuilder {
         self.stack.push(taken);
     }
 
-    fn leave(&mut self) {
+    /// 当前栈深。用来判断一个分支到底有没有 enter 过。
+    pub(super) fn depth(&self) -> usize {
+        self.stack.len()
+    }
+
+    pub(super) fn leave(&mut self) {
         if self.stack.len() <= 1 {
             return;
         }
@@ -55,7 +60,7 @@ impl AstBuilder {
         self.push(done);
     }
 
-    fn finish(mut self) -> Value {
+    pub(super) fn finish(mut self) -> Value {
         while self.stack.len() > 1 {
             self.leave();
         }
@@ -855,7 +860,7 @@ fn list_has_task_item(dom: &Dom, id: NodeId) -> bool {
 // adjustVditorDOMCodeA / adjustTag / mergeSameStrong / adjustTableCode / adjustMath /
 // adjustNoscriptImg / adjustBlockInTable）在笔记里列着。
 
-fn adjust_vditor_dom(dom: &mut Dom, root: NodeId) {
+pub(super) fn adjust_vditor_dom(dom: &mut Dom, root: NodeId) {
     remove_empty_nodes(dom, root);
     remove_highlight_js_spans(dom, root);
     remove_wbr(dom, root);
@@ -1196,7 +1201,7 @@ fn fold_nested_lists(node: &mut Value) {
         }
     }
 }
-fn fixup_ast(node: &mut Value) {
+pub(super) fn fixup_ast(node: &mut Value) {
     let node_type = node
         .get("Type")
         .and_then(Value::as_str)

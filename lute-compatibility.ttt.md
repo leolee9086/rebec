@@ -724,6 +724,31 @@ func (lute *Lute) SpinVditorSVDOM(markdown string) (ovHTML string) {
 这些都是 `genASTByVditorIRDOM` 与 `genASTByVditorDOM` 的**真实差异**，
 不是同一个函数换个名字。要真正对齐得把 IR 那份实现出来
 （`vditor_ir.go:143-799`，约 650 行），不能靠调参。
+### 新增 `src/lute/vditor_ir_dom.rs`：genASTByVditorIRDOM 落地
+
+按 `vditor_ir.go:143-799` 逐段移植。管线骨架和所见即所得那条一样，
+差别全在「标记符怎么处理」：IR 模式把 `**`、`` ` ``、`#` 渲染成了
+`<span class="vditor-ir__marker">`，解析时这些标记要**当普通文本保留**，
+不能再由渲染器重新生成——否则 `**莠**` 会变成 `****莠****`。
+
+关键分支（`case atom.Span` 的 data-type 分派）：
+
+- `em`/`strong`/`code`/`a`/`link-ref`/`heading-id` 等 → 整体成为 `NodeText`，文本原样带走；
+- `code-block-open-marker` / `-info` / `-close-marker` → 分别产出代码块的三个标记节点，
+  开标记里 `` ` `` 后面的内容要挪到 info 节点；
+- `heading-marker` → 插入符在标记里时挪到标记后面；
+- `math-block-*` / `yaml-front-matter-*` → 对应的开合标记。
+
+踩到的两个结构性问题（都已修）：
+
+1. **`leave()` 不能无条件调用。** Go 用的是 `defer Context.ParentTip()`，
+   只有 enter 过的分支才会 pop。我原来在函数末尾一律 `leave()`，栈被弄乱。
+   改成进入前记 `builder.depth()`，末尾按深度判断。
+2. **标题不能自己拼文本。** 原来把每个孩子的 `text_content` 拼进去，
+   结果把 `#` 标记也算进标题文字，标题 id 变成 `ir--foo`。
+   正确做法是只开标题节点，让通用遍历进去，由 span 分支跳过 marker。
+
+成效：spinIr 1745 → 1822 → **1906**，spinVditor / spinSv 没有退步。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
