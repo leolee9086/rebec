@@ -162,6 +162,25 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
+### 下一块：HTML 解析器 → VditorDOM2Md / Spin / HTML2Md
+
+`Format` 已经能把 AST 写回 Markdown，所以剩下几个转换方法的**最后一步**都有了。
+缺的是前半段：把 HTML 字符串解成 DOM，再变成 Lute AST。
+
+Lute 用的是 `golang.org/x/net/html`（`util.ParseHTML`），rebec 现在只有行内 HTML 的扫描器，
+没有 DOM 树。这是接下来最大的一块基础设施。
+
+`vditorDOM2Md` 的完整管线（`vditor_wysiwyg.go:118-173`）：
+
+1. 删掉 `FrontEndCaret`；`\t\n` → `\n`，`    \n` → `  \n`
+2. `util.ParseHTML` 解成 DOM
+3. `adjustVditorDOM`：`removeEmptyNodes` / `removeHighlightJSSpans` / `removeWbr` …
+4. 逐个子节点 `genASTByVditorDOM`（最重的一块，几千行）
+5. AST 修正：解 HTML 实体、合并相邻行内代码、把 `ul.ul` 调成 `ul.li.ul`
+6. `FormatRenderer` 输出（已完成）
+
+所以顺序是：**HTML 解析器 → genASTByVditorDOM → adjustVditorDOM**，每步都能单独拿差分验。
+
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
