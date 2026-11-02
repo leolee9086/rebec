@@ -182,6 +182,8 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 return;
             }
             let typ: u64 = if tag == "ol" { 1 } else { 0 };
+            // 带任务项的列表 Typ 是 3（Go 是在 input 分支里回头改 ListData 的）
+            let typ = if list_has_task_item(dom, id) { 3 } else { typ };
             let tight = dom.attr(id, "data-tight").unwrap_or("");
             let is_tight = tight != "false";
             builder.enter(json!({
@@ -266,6 +268,29 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 }
             }
             builder.push(json!({"Type": "NodeHardBreak", "Data": ""}));
+        }
+        "input" => {
+            // 只允许出现在任务列表里：input 的父必须是 p 或 li
+            let Some(parent) = dom.parent(id) else {
+                return;
+            };
+            let parent_tag = dom.tag(parent).to_string();
+            if parent_tag != "p" && parent_tag != "li" {
+                return;
+            }
+            // 紧跟着一个 span 的情况是“在任务列表前退格”，不算任务项
+            if dom
+                .next_sibling(id)
+                .is_some_and(|next| dom.tag(next) == "span")
+            {
+                return;
+            }
+            let checked = dom.attr(id, "checked").is_some();
+            builder.push(json!({
+                "Type": "NodeTaskListItemMarker",
+                "TaskListItemChecked": checked,
+                "Data": "",
+            }));
         }
         "pre" => {
             gen_pre(dom, id, builder, options);
@@ -534,4 +559,30 @@ fn gen_inline_wrapper(
     if trailing_space {
         builder.push(json!({"Type": "NodeText", "Data": " "}));
     }
+}
+
+/// 判断一个列表下面有没有任务项（li 里直接或隔一层 p 出现 checkbox）。
+fn list_has_task_item(dom: &Dom, id: NodeId) -> bool {
+    fn has_input(dom: &Dom, id: NodeId) -> bool {
+        for &child in dom.children(id) {
+            if dom.kind(child) == NodeKind::Element {
+                if dom.tag(child) == "input" {
+                    return true;
+                }
+                if has_input(dom, child) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    dom.children(id).iter().any(|&child| {
+        dom.kind(child) == NodeKind::Element
+            && dom.tag(child) == "li"
+            && (dom
+                .children(child)
+                .iter()
+                .any(|&grand| dom.kind(grand) == NodeKind::Element && dom.tag(grand) == "input")
+                || has_input(dom, child))
+    })
 }
