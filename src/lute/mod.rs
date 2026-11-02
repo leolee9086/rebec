@@ -305,7 +305,8 @@ impl Lute {
     /// 要么把 `genASTByVditorIRDOM` 实现出来，要么这个方法就不能用。
     pub fn spin_vditor_ir_dom(&self, dom: &str) -> String {
         let text = dom.replace(vditor::FRONT_END_CARET, &vditor::CARET.to_string());
-        let markdown = self.vditor_dom_to_md(&text);
+        // 同 SpinVditorDOM：走内部那个不删 ZWSP 的转换（`vditor_ir.go:85-140`）。
+        let markdown = vditor_dom::vditor_dom_to_md(&text, &self.render_options);
         let output = self.md2vditor_ir_dom(&markdown);
         output.replace(vditor::CARET, vditor::FRONT_END_CARET)
     }

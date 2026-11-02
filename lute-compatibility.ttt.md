@@ -706,6 +706,24 @@ func (lute *Lute) SpinVditorSVDOM(markdown string) (ovHTML string) {
 原样），1697 → **2197**。
 
 教训：三个 Spin 看起来长得像，实际入口处理各不一样，得一个一个对源码。
+### spinIr 1365 → 1745（同样那个 ZWSP）
+
+`SpinVditorIRDOM`（`vditor_ir.go:28-38`）也调内部的 `vditorIRDOM2Md`，
+和 SpinVditorDOM 一个道理。改成内部转换后 1365 → **1745**。
+
+剩下 452 条，按形状分：
+
+| 组 | 条数 | 形状 |
+|---|---|---|
+| A | 36 | 行内代码的标记长度：Go 一个反引号，我们两个 |
+| B | 21 | `link-ref`：Go 保留 `<span data-type="link-ref">`，我们变成 `[][]` |
+| C | 19 | em 与 strong 认错 |
+| D | 15 | 空段落：Go 是 `<p data-block="0">`，我们是 `<div data-block="0" data-type=…` |
+| E | 14 | 标题 id：Go `ir-foo`，我们 `ir--foo`（多拼了一个连字符） |
+
+这些都是 `genASTByVditorIRDOM` 与 `genASTByVditorDOM` 的**真实差异**，
+不是同一个函数换个名字。要真正对齐得把 IR 那份实现出来
+（`vditor_ir.go:143-799`，约 650 行），不能靠调参。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
