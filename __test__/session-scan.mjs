@@ -1,6 +1,6 @@
 // session 扫描窗口的正确性验证：分批读出来的东西必须和全量解析逐条一致。
 import { createRequire } from 'node:module'
-import { readFileSync, copyFileSync, truncateSync, statSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, copyFileSync, truncateSync, statSync, mkdtempSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -50,8 +50,25 @@ function scanAll(path, limit) {
 
 const home = process.env.USERPROFILE
 const work = mkdtempSync(join(tmpdir(), 'rebec-scan-'))
-const smallSource = join(home, '.dsh', 'sessions', '--D-dev--', 'session-54388bf1-1284-4cf1-8e0d-5a3b60ceb253', 'session.v4.jsonl.zstd')
-const bigSource = join(home, '.dsh', 'sessions', '--D-dev--', 'session-926f8ec0-ba38-4d1b-aa0d-c2c34e2cf9d7', 'session.v4.jsonl.zstd')
+// 不钉死具体会话:从本机 logs 里挑两份真实日志(小的一份做逐条比对,大的一份做大文件读)。
+const sessionsRoot = join(home, '.dsh', 'sessions')
+const candidates = []
+for (const project of readdirSync(sessionsRoot)) {
+  const projectDir = join(sessionsRoot, project)
+  let entries
+  try { entries = readdirSync(projectDir) } catch { continue }
+  for (const session of entries) {
+    const file = join(projectDir, session, 'session.v4.jsonl.zstd')
+    try { candidates.push({ file, size: statSync(file).size }) } catch { continue }
+  }
+}
+if (candidates.length === 0) {
+  console.log('SKIP: 本机没有 session.v4.jsonl.zstd 可供验证')
+  process.exit(0)
+}
+candidates.sort((left, right) => left.size - right.size)
+const smallSource = candidates[Math.min(candidates.length - 1, Math.floor(candidates.length * 0.3))].file
+const bigSource = candidates[candidates.length - 1].file
 
 // 静态副本：原文件可能正被写入，快照才能给出确定的期望值。
 const small = join(work, 'small.v4.jsonl.zstd')

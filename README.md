@@ -1,0 +1,60 @@
+# rebec
+
+Markdown 引擎 + DSH 会话日志解析 + 思源 `.sy` 双向转换。
+
+一个 crate 出三种产物：rlib 给 Rust 依赖、bin 给命令行、cdylib（`rebec.node`）给 Node。
+
+## 会话日志解析
+
+DSH 把会话写成多帧 zstd 首尾相接的容器，每帧解压后是若干 JSONL 行：
+第一行是会话头，其余每行一个事件。两个入口：
+
+| 导出 | 用途 |
+|---|---|
+| `sessionFromLog(bytes)` | 整份读进内存，适合小会话/一次性转换 |
+| `sessionFromJsonl(text)` | 同上，输入是未压缩的 JSONL |
+| `sessionScanLog(path, fromOffset, limit)` | 从字节偏移续读一批事件，内存与会话总长度无关 |
+
+`sessionScanLog` 返回 JSON 文本：
+
+```json
+{ "header": {...} | null, "events": [...], "nextOffset": 123, "done": false, "torn": false }
+```
+
+- `nextOffset` 一定落在帧边界，下次直接传回去；
+- `header` 只在 `fromOffset = 0` 时给出；
+- `torn` 表示文件尾部有不完整的帧（写入中的 append），那部分不算事件；
+- 窗口只在帧边界收口，一帧的剩余事件会整帧返回，所以 `events.length` 可能略多于 `limit`。
+
+### 用法
+
+```js
+const rebec = require('@leolee9086/rebec')
+
+let offset = 0
+for (;;) {
+  const win = JSON.parse(rebec.sessionScanLog(path, offset, 2000))
+  for (const event of win.events) { /* 处理事件 */ }
+  offset = win.nextOffset
+  if (win.done) break
+}
+```
+
+## Markdown
+
+`parseMarkdown` / `parseMarkdownToJson` 把 markdown 解析成 Lute 风格的 AST，
+配置名支持 `commonmark` / `default` / `extended` / `siyuan`。
+
+## 思源 .sy
+
+`sessionToSy(sessionJson, spin, assetsDir)` 把会话装配成 `.sy` 文档，
+`syToSession(sy)` 反向还原。`spin = true` 时在 callout 上挂原始事件，可逐字节还原。
+
+## 平台
+
+`rebec.node` 当前是 **win32-x64** 的预编译产物。其它平台需要按 `Cargo.toml` 自行
+`cargo build --release`，把产物改名为 `rebec.node` 放到包根目录。
+
+## 许可
+
+MIT
