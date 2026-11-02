@@ -322,6 +322,15 @@ impl Lute {
         output.replace(vditor::CARET, vditor::FRONT_END_CARET)
     }
 
+    /// 对应 `VditorIRDOM2HTML`：Vditor 即时渲染 DOM → 标准 HTML（Vditor.getHTML()）。
+    ///
+    /// 注意它走的是**内部** `vditorIRDOM2Md`（`vditor_ir.go:59-63`），不删零宽空格；
+    /// 用公开版会把 ZWSP 吃掉，输出就对不上了。
+    pub fn vditor_ir_dom_to_html(&self, dom: &str) -> String {
+        let markdown = self.vditor_ir_dom_to_md_debug(dom);
+        self.md2html(&markdown)
+    }
+
     /// 对应 `VditorIRDOM2Md`：Vditor 即时渲染 DOM → markdown。
     ///
     /// 公开入口和 `VditorDOM2Md` 一样，进内部实现前后各删一次零宽空格
@@ -347,8 +356,10 @@ impl Lute {
     }
 
     /// 对应 `VditorDOM2HTML`：Vditor DOM → 标准 HTML（Vditor.getHTML()）。
+    ///
+    /// 同样走**内部** `vditorDOM2Md`（`vditor_wysiwyg.go:63-68`），不删零宽空格。
     pub fn vditor_dom_to_html(&self, dom: &str) -> String {
-        let markdown = self.vditor_dom_to_md(dom);
+        let markdown = self.vditor_dom_to_md_debug(dom);
         self.md2html(&markdown)
     }
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。

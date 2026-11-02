@@ -21,6 +21,10 @@ fn main() {
         out.push(serde_json::json!({
             "example": example,
             "in": markdown,
+            "vditor2md": engine.vditor_dom_to_md(&vditor_dom),
+            "vditor2html": engine.vditor_dom_to_html(&vditor_dom),
+            "ir2md": engine.vditor_ir_dom_to_md(&ir_dom),
+            "ir2html": engine.vditor_ir_dom_to_html(&ir_dom),
             "spinVditor": engine.spin_vditor_dom(&vditor_dom),
             "spinIr": engine.spin_vditor_ir_dom(&ir_dom),
             "spinSv": engine.spin_vditor_sv_dom(markdown),

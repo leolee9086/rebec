@@ -2328,6 +2328,32 @@ Go 源码里没找到这个差异的实现位置（`renderTaskListItemMarker`、
 剩下的 22 条全是同一类：`#515`/`#535`/`#565`/`#572`/`#573`/`#575` 那组
 未闭合标签吞并的 HTML 解析器差异，以及 `#408`/`#439`。
 这些是「我们比 Go 更完整」，不打算为凑数去模拟丢数据。
+### 又接上两列：`ir2html` 和 `vditor2html`
+
+`VditorIRDOM2HTML` / `VditorDOM2HTML` 都是「DOM → markdown → Md2HTML」，
+关键是里面的第一步用**内部**转换（`vditor_wysiwyg.go:63-68`、`vditor_ir.go:59-63`），
+不删零宽空格。我一开始按公开入口写，`ir2html` 只有 1790；改成内部版之后：
+
+| 列 | 通过 / 2197 |
+|---|---|
+| vditor2md | 2176 |
+| vditor2html | **2173** |
+| ir2md | **2175** |
+| ir2html | **2171** |
+
+这两列是这次第一次接上并度量的（之前基准里一直有数据，但没人对）。
+
+### 「公开入口 vs 内部实现」这条规律值得单独记
+
+到现在为止，同一个坑已经踩了四次，每次都是在**入口多做/少做了一步预处理**：
+
+| 公开入口 | 它多做的那一步 | 谁在偷偷用内部版 |
+|---|---|---|
+| `VditorDOM2Md` | 前后各删一次 ZWSP | `SpinVditorDOM`、`VditorDOM2HTML` |
+| `VditorIRDOM2Md` | 前后各删一次 ZWSP | `SpinVditorIRDOM`、`VditorIRDOM2HTML` |
+| `SpinVditorSVDOM` | **不做**入口的 `<wbr>` → `‸` | （它自己就是入口） |
+
+以后接任何一个新 API，先看它内部调的是哪个函数，不要照着名字猜。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
