@@ -587,6 +587,47 @@ cd D:devebec; .	argeteleaseexamplesench.exe <cases.json> 20
 `node.Data = util.BytesToStr(node.Tokens)`，也就是**任何节点的 Data 都是它的 Tokens**。
 我们不少节点（比如 NodeTable）根本没保留 Tokens，所以输出里缺 Data。
 要对齐就得让解析阶段为所有节点保留 Tokens。
+### RenderJSON 2197/2197 全通过
+
+接着上一轮的 2092，把剩下的 105 条也修完了。分类结果（用 `tools/jsprobe/jsonfirst.cjs` 统计）：
+
+| 节点类型 | 条数 | 问题 |
+|---|---|---|
+| NodeTable | 58 | 缺 Data、且 TableAligns 被排在 Children 后面 |
+| NodeLink（引用定义里的那个） | 41 | LinkType / LinkRefLabel 被排在 Children 后面 |
+| NodeYamlFrontMatter | 4 | 缺 Data |
+| NodeMathBlock | 2 | 缺 Data |
+
+根因都是一个：通用分支把 `attrs` 写在 `Children` 后面。Go 那边的顺序是「结构体声明顺序，
+Children 从结构体里摘出来拼到最后」，所以 attrs 永远在 Children 之前。改成
+`Type → Data → attrs → Children` 之后全部通过。
+
+中途我犯过一次错：加了新循环却没删旧循环，attrs 被写了两次，从 2096 掉到 1077。
+改完立刻重测才发现的。
+
+### 性能基准（同一工作量，已核对）
+
+上一轮那份基准有个硬伤：两边输出体积差 15%（36738KB vs 31239KB），不能算同一工作量。
+RenderJSON 补齐之后重跑：
+
+| 引擎 | 平均耗时 | 输出体积 |
+|---|---|---|
+| Go 1.7.9 | 56.86 ms | 36738 KB |
+| rebec | **21.42 ms** | 36713 KB |
+
+输出体积现在只差 25 字节（0.07%），可以认为工作量相同：**约 2.65 倍**。
+
+### 当前全量对照
+
+| 列 | 通过 |
+|---|---|
+| md2html | 2194/2197 |
+| vditor | 2197/2197 |
+| ir | 2197/2197 |
+| sv | 2197/2197 |
+| format | 2195/2196（1 条 Lute panic） |
+| vditor2md | 2176/2197 |
+| **json** | **2197/2197** |
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

@@ -584,21 +584,23 @@ impl Parser {
             _ => {
                 out.push_str("{\"Type\":");
                 write_json_string(out, node.node_type);
-                if !node.children.is_empty() {
-                    out.push_str(",\"Children\":[");
-                    let mut first = true;
-                    self.write_children_flat(index, out, &mut first);
-                    out.push(']');
-                }
+                // 顺序要和 Go 一致：Type、Data、其余属性，Children 放最后。
                 if !node.tokens.is_empty() {
                     out.push_str(",\"Data\":");
                     write_json_string(out, &String::from_utf8_lossy(&node.tokens));
                 }
+                // attrs（LinkType / TableAligns 这类）也要在 Children 之前
                 for (key, value) in &node.attrs {
                     out.push(',');
                     write_json_string(out, key);
                     out.push(':');
                     let _ = write!(out, "{}", value);
+                }
+                if !node.children.is_empty() {
+                    out.push_str(",\"Children\":[");
+                    let mut first = true;
+                    self.write_children_flat(index, out, &mut first);
+                    out.push(']');
                 }
                 out.push('}');
             }
