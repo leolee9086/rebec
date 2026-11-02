@@ -269,11 +269,16 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
             };
             builder.push(json!({
                 "Type": "NodeCodeSpan",
+                // Go 那边每个元素分支都会先把标签名放进 Tokens，后面改 Type 时不清掉。
+                // 探针实测：DOM 路径的 NodeCodeSpan.Tokens 是 "code"，
+                // 表格列宽因此多算 4 个字节（11 = 4 + 内容 7）。要如实复现。
+                "Data": "code",
                 "CodeMarkerLen": marker.len(),
                 "Children": [
-                    {"Type": "NodeCodeSpanOpenMarker", "Data": marker.clone()},
+                    // 标记层不带 Data：探针实测 Go 的 DOM 路径里标记没有 Tokens
+                    {"Type": "NodeCodeSpanOpenMarker"},
                     {"Type": "NodeCodeSpanContent", "Data": content},
-                    {"Type": "NodeCodeSpanCloseMarker", "Data": marker},
+                    {"Type": "NodeCodeSpanCloseMarker"},
                 ],
             }));
         }
@@ -425,6 +430,8 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 "math-inline" => {
                     builder.push(json!({
                         "Type": "NodeInlineMath",
+                        // 同上：Go 把标签名 "span"（4 字节）留在了 Tokens 里
+                        "Data": "span",
                         "Children": [
                             {"Type": "NodeInlineMathOpenMarker"},
                             {"Type": "NodeInlineMathContent", "Data": code_tokens},

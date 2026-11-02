@@ -279,6 +279,33 @@ NodeTableCell
 下一轮要么在 Go 那边加临时探针把单元格的 `TokenLen` 直接打出来（最直接），
 要么先放下这 17 条去做别的组。**不要在本地继续算术。**
 继续在本地做算术没有意义。
+### 表格列宽差 2 的成因：已用 Go 探针查清
+
+做法：把 Lute 源码复制到 `D:/dev/lute-probe`（模块缓存是只读的），
+加一个 `DebugVditorDOMTableCells` 导出函数，只需跑 `VditorDOM2Md` 的前半段
+（DOM → AST，不渲染），再遍历打印每个 `NodeTableCell` 的 `TokenLen` 与子节点；
+然后在 `tools/sycheck/go.mod` 里加 `replace github.com/88250/lute => D:/dev/lute-probe`。
+
+拿到的事实（用例 #120）：
+
+```
+CELLS: len=11  NodeCodeSpan("code", len=4)
+```
+
+也就是说 **DOM 路径里 `NodeCodeSpan` 自己的 `Tokens` 是标签名 `"code"`（4 字节）**，
+而标记层（Open/CloseMarker）**没有 Tokens**。11 = 4 + 内容 7。
+
+原因在 `genASTByVditorDOM` 的开头：每个元素分支都先建
+`node := &ast.Node{Type: ast.NodeText, Tokens: []byte(content)}`，
+而 `content = n.Data`——元素节点的 `Data` 就是标签名。后面即使把 `Type` 改掉，
+`Tokens` 也不会被清。所以行内数学那个节点上带的是 `"span"`（4 字节），
+`p`/`div` 带的是 `"p"`/`"div"`，依此类推。
+
+rebec 这边对应给 `NodeCodeSpan` 补 `Data: "code"`、给 `NodeInlineMath` 补 `Data: "span"`，
+同时**撤掉**我之前给行内代码标记加的 `Data`（那一版是猜的，反而多算 2 个字节）。
+这一处 2100 → 2110。
+
+还剩一处：行内数学的用例仍多 2 个字节（16 vs 14），说明 MATH 的 content 比 Go 的长 2，还没查。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
