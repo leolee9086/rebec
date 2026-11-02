@@ -334,6 +334,59 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
             children.push(json!({"Type": "NodeCloseParen"}));
             builder.push(json!({"Type": "NodeImage", "Children": children}));
         }
+        "table" => {
+            // 表头第一行的每个单元格定一列的对齐方式
+            let aligns = table_aligns(dom, id);
+            if aligns.is_empty() {
+                return;
+            }
+            builder.enter(json!({
+                "Type": "NodeTable",
+                "TableAligns": aligns,
+                "Children": [],
+            }));
+            for child in dom.children(id).to_vec() {
+                gen_ast(dom, child, builder, options);
+            }
+            builder.leave();
+        }
+        "thead" => {
+            builder.enter(json!({"Type": "NodeTableHead", "Children": []}));
+            for child in dom.children(id).to_vec() {
+                gen_ast(dom, child, builder, options);
+            }
+            builder.leave();
+        }
+        "tbody" => {
+            // tbody 本身不产生节点
+            for child in dom.children(id).to_vec() {
+                gen_ast(dom, child, builder, options);
+            }
+        }
+        "tr" => {
+            builder.enter(json!({"Type": "NodeTableRow", "Children": []}));
+            for child in dom.children(id).to_vec() {
+                gen_ast(dom, child, builder, options);
+            }
+            builder.leave();
+        }
+        "th" | "td" => {
+            let align = match dom.attr(id, "align").unwrap_or("") {
+                "left" => 1,
+                "center" => 2,
+                "right" => 3,
+                _ => 0,
+            };
+            builder.enter(json!({
+                "Type": "NodeTableCell",
+                "TableCellAlign": align,
+                "Children": [],
+            }));
+            for child in dom.children(id).to_vec() {
+                gen_ast(dom, child, builder, options);
+            }
+            builder.leave();
+        }
         "input" => {
             // 只允许出现在任务列表里：input 的父必须是 p 或 li
             let Some(parent) = dom.parent(id) else {
@@ -987,4 +1040,24 @@ fn fixup_ast(node: &mut Value) {
             fixup_ast(child);
         }
     }
+}
+
+/// 取表格每一列的对齐方式：看表头第一行的每个单元格的 align 属性。
+fn table_aligns(dom: &Dom, id: NodeId) -> Vec<u64> {
+    let Some(thead) = dom.first_child(id) else {
+        return Vec::new();
+    };
+    let Some(tr) = dom.first_child(thead) else {
+        return Vec::new();
+    };
+    let mut aligns = Vec::new();
+    for &cell in dom.children(tr) {
+        aligns.push(match dom.attr(cell, "align").unwrap_or("") {
+            "left" => 1,
+            "center" => 2,
+            "right" => 3,
+            _ => 0,
+        });
+    }
+    aligns
 }
