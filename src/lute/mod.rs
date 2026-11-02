@@ -14,6 +14,7 @@ pub mod options;
 pub mod registered;
 pub mod render;
 pub mod render_base;
+pub mod dom;
 pub mod format;
 pub mod space;
 pub mod vditor;
