@@ -47,6 +47,13 @@ const VOID_ELEMENTS: &[&str] = &[
 /// 内容按原文处理的元素：里面的 `<` 不当标签。
 const RAW_TEXT_ELEMENTS: &[&str] = &["script", "style"];
 
+/// 遇到这些开始标签时，当前打开的 `<p>` 会自动闭合（HTML 规范里 p 的结束标记省略规则）。
+const CLOSES_P: &[&str] = &[
+    "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption",
+    "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr",
+    "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul",
+];
+
 impl Dom {
     fn push_node(&mut self, node: DomNode) -> NodeId {
         self.nodes.push(node);
@@ -365,6 +372,16 @@ pub fn parse_html(input: &str) -> (Dom, NodeId) {
             continue;
         }
         flush_text(&mut dom, &stack, text_start, index);
+        // HTML 规范里 p 的结束标记可以省略：遇到这些块级开始标签时，
+        // 当前打开的 `<p>` 会先被关掉。Vditor 的 DOM 里常见
+        // `<p>lu<div data-type="math-block">…</div>te</p>` 这种写法，
+        // 标准解析器会把它拆成 `<p>lu</p><div>…</div>te<p></p>`，
+        // 后续的 AST 结构完全取决于这一步。
+        if CLOSES_P.contains(&name.as_str()) {
+            while stack.len() > 1 && dom.tag(*stack.last().unwrap()) == "p" {
+                stack.pop();
+            }
+        }
         let self_closing = inner.trim_end().ends_with('/');
         let attrs = parse_attrs(&inner[name_end..]);
         let node = dom.push_node(DomNode {

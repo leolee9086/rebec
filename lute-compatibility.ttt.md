@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 2168   | 29   |
+| vditor2md | 0     | 2170   | 27   |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,7 +163,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：2168/2197
+### vditor2md 进度：2170/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
@@ -447,7 +447,15 @@ rebec:
 这解释了 `lu` 和 `$` 之间少的那一个换行（Go 的段落收尾在数学块**之前**就发生了），
 也解释了末尾多出来的换行。
 
-要修就得在 gen_ast 的 paragraph 分支里：遇到块级子节点时先把段落收掉，
+**真正的原因不在 gen_ast，在 HTML 解析器。** 按 HTML 规范，`p` 的结束标记可以省略：
+遇到 `div`/`table`/`ul` 这些块级开始标签时，当前打开的 `<p>` 会先被关掉。
+Go 用的是标准解析器，所以那个 DOM 实际被拆成 `<p>lu</p><div>…</div>te<p></p>`；
+我们的解析器把它当成嵌套，AST 和渲染就都跟着错了。
+
+已经在 `dom.rs` 的 `parse_html` 里补上这条（`CLOSES_P` 常量 + 开始标签前弹栈），
+vditor2md 2168 → 2170，format 与 CommonMark 都没有退步。
+
+教训（第二次了）：**先怀疑解析/预处理，再怀疑渲染器**。
 把块和后续兄弟提到父层，并在末尾补一个空段落。具体机制是 `tree.Context.Tip`
 的换入换出，还没读透。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
