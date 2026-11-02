@@ -1,0 +1,23 @@
+<div class="vditor-wysiwyg__block" data-type="html-block" data-block="0"><pre><code>&lt;table class=&quot;docutils align-default&quot;&gt;
+&lt;thead&gt;
+&lt;tr class=&quot;row-odd&quot;&gt;</code></pre><pre class="vditor-wysiwyg__preview" data-render="2"><table class="docutils align-default">
+<thead>
+<tr class="row-odd"></pre></div><div class="vditor-wysiwyg__block" data-type="html-block" data-block="0"><pre><code>&lt;th class=&quot;head&quot;&gt;&lt;p&gt;优势&lt;/p&gt;&lt;/th&gt;</code></pre><pre class="vditor-wysiwyg__preview" data-render="2"><th class="head"><p>优势</p></th></pre></div><div class="vditor-wysiwyg__block" data-type="html-block" data-block="0"><pre><code>&lt;/tr&gt;
+&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr class=&quot;row-even&quot;&gt;</code></pre><pre class="vditor-wysiwyg__preview" data-render="2"></tr>
+</thead>
+<tbody>
+<tr class="row-even"></pre></div><div class="vditor-wysiwyg__block" data-type="html-block" data-block="0"><pre><code>&lt;td&gt;&lt;div class=&quot;line-block&quot;&gt;
+&lt;div class=&quot;line&quot;&gt;- Python的内置标准库&lt;/div&gt;
+&lt;div class=&quot;line&quot;&gt;- 执行速度较快&lt;/div&gt;
+&lt;div class=&quot;line&quot;&gt;- 容错能力强&lt;/div&gt;
+&lt;/div&gt;
+&lt;/td&gt;</code></pre><pre class="vditor-wysiwyg__preview" data-render="2"><td><div class="line-block">
+<div class="line">- Python的内置标准库</div>
+<div class="line">- 执行速度较快</div>
+<div class="line">- 容错能力强</div>
+</div>
+</td></pre></div><div class="vditor-wysiwyg__block" data-type="html-block" data-block="0"><pre><code>&lt;/tr&gt;</code></pre><pre class="vditor-wysiwyg__preview" data-render="2"></tr></pre></div><div class="vditor-wysiwyg__block" data-type="html-block" data-block="0"><pre><code>&lt;/tbody&gt;
+&lt;/table&gt;</code></pre><pre class="vditor-wysiwyg__preview" data-render="2"></tbody>
+</table></pre></div>

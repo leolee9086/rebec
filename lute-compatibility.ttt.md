@@ -492,6 +492,30 @@ len=17 NodeText("b ") NodeStrong("strong",len=6) NodeText(" im")
 下一步要查那个 `NodeHTMLBlock` 的 tokens 是从 DOM 里哪个文本节点取的
 （`vditor_wysiwyg.go:1106-1135`，`codeTokens = n.FirstChild.FirstChild.Data`），
 以及我们的 DOM 解析是不是把那一段拆成了多个节点。
+### HTML 块那组（#515 等 6 条）查清了，是 HTML 解析器行为差异
+
+那个 DOM 里其实是四五个 `div[data-type=html-block]` 拼起来，每个长这样：
+
+```
+<div data-type="html-block"><pre><code>&lt;table …&gt;…</code></pre>
+<pre data-render="2"><table class="docutils align-default">   ← 预览部分是**未转义**的裸 HTML
+<thead>
+<tr class="row-odd"></pre></div>
+```
+
+预览那段里 `<table>`、`<thead>`、`<tr>` 全都没闭合。Go 用的是标准 HTML5 解析器，
+未闭合的 `<tr>` 会把后面的所有内容都吞成自己的子节点；而那些内容整块落在一个
+`data-render="2"` 的节点里——genAST 一看到 `data-render=2` 就整个跳过。
+**所以 Go 的输出只剩第一个块的 68 字节，后面的全丢了。**
+
+我们的解析器遇到 `</pre>` 会按栈里最近的同名元素弹栈，于是「逃出」了未闭合的 `<tr>`，
+四个块全部保留，输出 320 字节。也就是说：**我们在这里比 Go 更完整**。
+
+已经验证过的对照：两个相邻的 html-block（预览部分闭合的）Go 会输出两个，
+所以不是「只认第一个块」的问题，确实是未闭合标签的吞并。
+
+要完全对齐就得复刻 HTML5 的树构造规则（含表格的 foster parenting），代价远超这 6 条的价值。
+先记录在案，不为了凑数去模拟丢数据的 bug。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
