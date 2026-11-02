@@ -1330,10 +1330,17 @@ fn cell_key(node: &Value) -> usize {
     node as *const Value as usize
 }
 
-/// 单个字符串的显示宽度：非 ASCII 算 2 格。
+/// 单个字符串的显示宽度：非 ASCII 算 2 格，零宽字符算 0 格。
+///
+/// 零宽空格那种必须算 0——Go 用的是 lex.BytesShowLength（显示长度），
+/// 按字节宽度算会让每个零宽空格多出 2 格，表格列宽就会差 2。
 fn text_display_width(text: &str) -> usize {
     text.chars()
-        .map(|ch| if ch.len_utf8() > 1 { 2 } else { 1 })
+        .map(|ch| match ch {
+            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' => 0,
+            _ if ch.len_utf8() > 1 => 2,
+            _ => 1,
+        })
         .sum()
 }
 
