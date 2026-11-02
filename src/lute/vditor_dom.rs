@@ -387,6 +387,44 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
             }
             builder.leave();
         }
+        "span" => {
+            // 先按 Go 的两条规则取出「代码类内容」
+            let code_tokens = span_code_tokens(dom, id);
+            match data_type.as_str() {
+                "link-ref" => {
+                    let first = dom
+                        .first_child(id)
+                        .map(|first| dom.nodes[first].data.clone())
+                        .unwrap_or_default();
+                    let label = dom.attr(id, "data-link-label").unwrap_or("");
+                    builder.push(json!({
+                        "Type": "NodeText",
+                        "Data": format!("[{first}][{label}]"),
+                    }));
+                }
+                "math-inline" => {
+                    builder.push(json!({
+                        "Type": "NodeInlineMath",
+                        "Children": [
+                            {"Type": "NodeInlineMathOpenMarker"},
+                            {"Type": "NodeInlineMathContent", "Data": code_tokens},
+                            {"Type": "NodeInlineMathCloseMarker"},
+                        ],
+                    }));
+                }
+                "html-inline" => {
+                    builder.push(json!({"Type": "NodeInlineHTML", "Data": code_tokens}));
+                }
+                "code-inline" | "html-entity" => {
+                    builder.push(json!({"Type": "NodeText", "Data": code_tokens}));
+                }
+                _ => {
+                    for child in dom.children(id).to_vec() {
+                        gen_ast(dom, child, builder, options);
+                    }
+                }
+            }
+        }
         "input" => {
             // 只允许出现在任务列表里：input 的父必须是 p 或 li
             let Some(parent) = dom.parent(id) else {
@@ -543,7 +581,12 @@ fn gen_pre(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 "IsFencedCodeBlock": true,
                 "Children": [
                     {"Type": "NodeCodeBlockFenceOpenMarker", "Data": marker.clone()},
-                    {"Type": "NodeCodeBlockFenceInfoMarker", "CodeBlockInfo": info},
+                    // CodeBlockInfo 是 []byte，JSON 里要 base64 编码，
+                    // 直接写原串的话 Format 那边解码出来是乱码
+                    {
+                        "Type": "NodeCodeBlockFenceInfoMarker",
+                        "CodeBlockInfo": base64_encode(info.as_bytes()),
+                    },
                     {"Type": "NodeCodeBlockCode", "Data": code_tokens},
                     {"Type": "NodeCodeBlockFenceCloseMarker", "Data": marker},
                 ],
@@ -719,6 +762,9 @@ fn adjust_vditor_dom(dom: &mut Dom, root: NodeId) {
 
     for child in dom.children(root).to_vec() {
         merge_vditor_dom_list(dom, child);
+    }
+    for child in dom.children(root).to_vec() {
+        adjust_vditor_dom_list_tight(dom, child);
     }
     for child in dom.children(root).to_vec() {
         adjust_vditor_dom_list_list(dom, child);
@@ -1060,4 +1106,80 @@ fn table_aligns(dom: &Dom, id: NodeId) -> Vec<u64> {
         });
     }
     aligns
+}
+
+/// 对应 span 分支里取 codeTokens 的那两条规则。
+fn span_code_tokens(dom: &Dom, id: NodeId) -> String {
+    const ZWSP: char = '​';
+    let Some(first) = dom.first_child(id) else {
+        return String::new();
+    };
+    if dom.kind(first) == NodeKind::Text
+        && dom.nodes[first].data.trim_matches(ZWSP).is_empty()
+        && dom.attr(id, "style").unwrap_or("").is_empty()
+        && dom.next_sibling(first).is_some()
+    {
+        // 首孩子是零宽空格时，内容在下一个兄弟的第一个孩子里
+        if let Some(next) = dom.next_sibling(first) {
+            if let Some(grand) = dom.first_child(next) {
+                return dom.nodes[grand].data.clone();
+            }
+        }
+    }
+    if dom.kind(first) == NodeKind::Element && dom.tag(first) == "code" {
+        if let Some(grand) = dom.first_child(first) {
+            return dom.nodes[grand].data.clone();
+        }
+    }
+    String::new()
+}
+
+/// 对应 adjustVditorDOMListTight0：给每个列表重新算 data-tight。
+///
+/// pre 里的列表是代码，不算。
+fn adjust_vditor_dom_list_tight(dom: &mut Dom, id: NodeId) {
+    if dom.kind(id) == NodeKind::Element && matches!(dom.tag(id), "ul" | "ol") {
+        let in_pre = dom
+            .parent(id)
+            .is_some_and(|parent| dom.kind(parent) == NodeKind::Element && dom.tag(parent) == "pre");
+        if !in_pre {
+            let tight = is_tight_list(dom, id);
+            dom.set_attr(id, "data-tight", tight);
+        }
+    }
+    for child in dom.children(id).to_vec() {
+        adjust_vditor_dom_list_tight(dom, child);
+    }
+}
+
+/// 对应 isTightList：列表项下面的段落/引用/子列表/div 多于一个就算宽松。
+fn is_tight_list(dom: &Dom, list: NodeId) -> &'static str {
+    for &li in dom.children(list) {
+        let mut sub_lists = 0usize;
+        let mut sub_divs = 0usize;
+        let mut sub_blockquotes = 0usize;
+        let mut sub_paragraphs = 0usize;
+        for &child in dom.children(li) {
+            if dom.kind(child) != NodeKind::Element {
+                continue;
+            }
+            match dom.tag(child) {
+                "ul" | "ol" => sub_lists += 1,
+                "div" => sub_divs += 1,
+                "blockquote" => sub_blockquotes += 1,
+                "p" => sub_paragraphs += 1,
+                _ => {}
+            }
+        }
+        if sub_paragraphs > 1 || sub_blockquotes > 1 || sub_divs > 1 || sub_lists > 1 {
+            return "false";
+        }
+        if sub_paragraphs + sub_divs > 1
+            || sub_paragraphs + sub_blockquotes > 1
+            || sub_paragraphs + sub_lists > 1
+        {
+            return "false";
+        }
+    }
+    "true"
 }

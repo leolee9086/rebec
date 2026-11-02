@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 1970   | 227  |
+| vditor2md | 0     | 2086   | 111  |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,13 +163,13 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：1970/2197
+### vditor2md 进度：2086/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
 pre 的四个分支（代码块 / math-block / yaml-front-matter / html-block）。
 
-**还没实现**：table、span 上的各种 data-type 标记、emoji、数学公式、脚注。
+**还没实现**：emoji、脚注、Sup/Sub/Mark/Kbd/U 这些行内标签，以及 adjust 剩下的十步。
 
 `a`/`img` 的做法：Go 是先由 `adjustVditorDOMCodeA` 把标记 span 补进 DOM，再走 span 分支拼出 `[a](b)`。
 我们的 DOM 里没有那些 span（`md2vditor_dom` 输出 `<a href="b">a</a>` 就只有文本），
