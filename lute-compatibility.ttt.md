@@ -355,6 +355,19 @@ rebec 这边对应给 `NodeCodeSpan` 补 `Data: "code"`、给 `NodeInlineMath` �
   序列化回 HTML，包成 `<ol data-type="footnotes-defs-ol">` 再递归跑一遍 DOM→Md，
   砍掉开头的 `"1. "`，之后每行缩进 4 格，拼成 `[label]: ...` 挂 `NodeText`
   （`vditor_wysiwyg.go:916-948`）。
+### 两个还开着的组（有证据，没结论）
+
+**空列表项（#168/#169/#174）**：探针确认 Go 调整后的 DOM 和我们一样是
+`<ul><li><p>​</p></li></ul>`（那个 `<p>` 是 `adjustVditorDOMListItemInP` 加的），
+但 Go 的 `Vditor2Md` 把整个列表丢掉了、我们输出 `-`。
+按 `renderListItem` 的收尾逻辑（写 `- `、`TrimSpace`、补 `
+`）推，Go 也应该输出 `-`。
+**推不出来，还差一步实证。**
+
+**数学块前的空行（#991/#997）**：AST 结构正确（NodeParagraph + NodeMathBlock），
+Go 的 v2md 在 `lu` 和 `$` 之间有一个空行、我们没有；末尾那一个换行又是相反的。
+`renderMathBlock` enter 只有一句 `r.Newline()`（末字符已是换行时不会再加），
+所以那个空行的来源还没找到。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
