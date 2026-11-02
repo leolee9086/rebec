@@ -251,9 +251,9 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 "Type": "NodeCodeSpan",
                 "CodeMarkerLen": marker.len(),
                 "Children": [
-                    {"Type": "NodeCodeSpanOpenMarker"},
+                    {"Type": "NodeCodeSpanOpenMarker", "Data": marker.clone()},
                     {"Type": "NodeCodeSpanContent", "Data": content},
-                    {"Type": "NodeCodeSpanCloseMarker"},
+                    {"Type": "NodeCodeSpanCloseMarker", "Data": marker},
                 ],
             }));
         }
