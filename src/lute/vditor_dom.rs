@@ -95,7 +95,11 @@ pub fn vditor_dom_to_md(html: &str, options: &RenderOptions) -> String {
     fixup_ast(&mut tree);
 
     let markdown = super::format::FormatRenderer::new(options).render(&tree);
-    markdown.replace('\u{200b}', "")
+    // 注意：这里**不能**删零宽空格。
+    // Go 的内部 `vditorDOM2Md` 原样返回，删 ZWSP 是公开入口 `VditorDOM2Md`
+    // 自己做的一前一后两次（`vditor_wysiwyg.go:83-88`）。
+    // 在这里删掉的话，`SpinVditorDOM`（它直接调内部版）就会丢掉代码块里的 ZWSP。
+    markdown
 }
 
 /// 对应 genASTByVditorDOM。

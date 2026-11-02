@@ -1,0 +1,2 @@
+<div class="vditor-wysiwyg__block" data-type="code-block" data-block="0" data-marker="```"><pre class="vditor-wysiwyg__pre" style="display: none"><code>a​b
+</code></pre></div>

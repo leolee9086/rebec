@@ -666,6 +666,24 @@ Go 有 `contenteditable=&quot;false&quot;&gt;​&lt;/div&gt;`（`&gt;` 后有个
 还没查清的是：这个 ZWSP 到底在 DOM→Md 这一步丢的，还是在 Md→DOM 这一步没被重新写出来。
 下一步应该拿 #52 那条，分别打印 Go 和我们的中间 markdown（不是在最终 DOM 上比），
 看到底哪一步开始不一样。
+### 零宽空格丢在哪：内部函数多删了一次（spinVditor 1768 → 2176）
+
+上一轮怀疑的两个方向都不对。这次是拿 `examples/zwsp_dbg.rs` 把两段分开测出来的：
+
+- `md2dom`：markdown 里 1 个 ZWSP → DOM 里 2 个（渲染时 `<pre>` 和预览各写一份），正常。
+- `dom2md`：DOM 里 2 个 ZWSP → markdown 里 **0** 个。丢在这一步。
+
+用最小 DOM（`<div data-type="code-block"><pre><code>a​b</code></pre></div>`）复现，同样丢。
+
+根因在 `vditor_dom_to_md` 的**最后一行**：`markdown.replace("\u{200b}", "")`。
+Go 的内部 `vditorDOM2Md` 是原样返回的，删 ZWSP 是**公开入口** `VditorDOM2Md`
+自己做的一前一后两次（`vditor_wysiwyg.go:83-88`）。我们在内部函数里也删了一次，
+于是 `SpinVditorDOM`（直接调内部版）就把代码块里的 ZWSP 吃掉了。
+
+去掉那行之后：spinVditor **1768 → 2176**，和 vditor2md 的 2176 齐平——
+说明 Spin 的「Md→DOM」那半本来就是全对，卡的一直是「DOM→Md」。
+
+这也解释了为什么 266 条差异都是同一个形状：文档里只要有撑空元素的 ZWSP，回来就没了。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

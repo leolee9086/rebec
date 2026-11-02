@@ -275,6 +275,14 @@ impl Lute {
         vditor_dom::vditor_dom_to_ast(dom, &self.render_options)
     }
 
+    /// 走内部那个不删零宽空格的 `vditorDOM2Md`。调试用。
+    ///
+    /// Lute 没有这个公开 API；它只在 `SpinVditorDOM` 内部被调用。拿出来是为了
+    /// 能分别看「DOM→Md」和「Md→DOM」两半各自把零宽空格怎么了。
+    pub fn vditor_dom_to_md_debug(&self, dom: &str) -> String {
+        vditor_dom::vditor_dom_to_md(dom, &self.render_options)
+    }
+
     /// 对应 `SpinVditorDOM`：所见即所得模式下编辑时的自旋。
     ///
     /// 做法就是 Go 那三步：前端插入符换成一内部插入符 → 转成 markdown →
