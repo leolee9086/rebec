@@ -18,6 +18,7 @@ pub mod dom;
 pub mod format;
 pub mod space;
 pub mod vditor;
+pub mod vditor_dom;
 pub mod vditor_ir;
 pub mod vditor_sv;
 
@@ -259,6 +260,10 @@ impl Lute {
         format::FormatRenderer::new(&self.render_options).render(&tree)
     }
 
+    /// 对应 `VditorDOM2Md`：Vditor DOM → markdown。
+    pub fn vditor_dom_to_md(&self, dom: &str) -> String {
+        vditor_dom::vditor_dom_to_md(dom, &self.render_options)
+    }
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。
     pub fn render_json(&self, markdown: &str) -> String {
         let mut source = markdown.to_string();
