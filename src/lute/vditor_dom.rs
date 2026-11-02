@@ -75,6 +75,7 @@ pub fn vditor_dom_to_ast(html: &str, options: &RenderOptions) -> Value {
         gen_ast(&mut dom, child, &mut builder, options);
     }
     let mut tree = builder.finish();
+    fold_nested_lists(&mut tree);
     fixup_ast(&mut tree);
     tree
 }
@@ -1142,6 +1143,36 @@ fn adjust_vditor_dom_list_list(dom: &mut Dom, id: NodeId) {
 
 /// 对应 vditorDOM2Md 里那段 ast.Walk 修正：
 /// HTML、代码、行内数学这几类节点要把实体再解一次。
+/// 把嵌在列表下的子列表挪进前一个列表项（对应 Go 的 ul.ul → ul.li.ul）。
+fn fold_nested_lists(node: &mut Value) {
+    let is_list = node.get("Type").and_then(Value::as_str) == Some("NodeList");
+    if is_list {
+        let Some(children) = node.get_mut("Children").and_then(Value::as_array_mut) else {
+            return;
+        };
+        let mut index = 0;
+        while index < children.len() {
+            let nested = children[index].get("Type").and_then(Value::as_str) == Some("NodeList");
+            if nested && index > 0 {
+                let list = children.remove(index);
+                let previous = &mut children[index - 1];
+                if let Some(items) = previous.get_mut("Children").and_then(Value::as_array_mut) {
+                    items.push(list);
+                    continue;
+                }
+                children.insert(index, list);
+                index += 1;
+                continue;
+            }
+            index += 1;
+        }
+    }
+    if let Some(children) = node.get_mut("Children").and_then(Value::as_array_mut) {
+        for child in children.iter_mut() {
+            fold_nested_lists(child);
+        }
+    }
+}
 fn fixup_ast(node: &mut Value) {
     let node_type = node
         .get("Type")
@@ -1151,11 +1182,11 @@ fn fixup_ast(node: &mut Value) {
     if matches!(
         node_type.as_str(),
         "NodeInlineHTML"
-            | "NodeCodeSpanContent"
+            | "NodeCodeSpan"
+            | "NodeInlineMath"
             | "NodeHTMLBlock"
             | "NodeCodeBlockCode"
             | "NodeMathBlockContent"
-            | "NodeInlineMathContent"
     ) {
         if let Some(data) = node.get("Data").and_then(Value::as_str) {
             let unescaped = super::dom::unescape_entities(data);

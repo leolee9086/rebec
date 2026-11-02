@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 2147   | 50   |
+| vditor2md | 0     | 2148   | 49   |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,7 +163,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：2147/2197
+### vditor2md 进度：2148/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
@@ -368,6 +368,18 @@ rebec 这边对应给 `NodeCodeSpan` 补 `Data: "code"`、给 `NodeInlineMath` �
 Go 的 v2md 在 `lu` 和 `$` 之间有一个空行、我们没有；末尾那一个换行又是相反的。
 `renderMathBlock` enter 只有一句 `r.Newline()`（末字符已是换行时不会再加），
 所以那个空行的来源还没找到。
+### vditorDOM2Md 里那段 ast.Walk 有三件事（vditor_wysiwyg.go:143-163）
+
+1. 二次 unescape 的节点类型是 `NodeInlineHTML` / `NodeCodeSpan` / `NodeInlineMath` /
+   `NodeHTMLBlock` / `NodeCodeBlockCode` / `NodeMathBlockContent`。
+   **注意是 `NodeCodeSpan` 和 `NodeInlineMath` 本身，不是它们的内容子节点** ——
+   我一开始解的是内容子节点，列表对不上。改过来 2147 → 2148。
+2. 相邻两个 `CodeMarkerLen` 相同的代码节点要合并（vditor#167），还没做。
+3. 直接嵌在列表下的子列表（ul.ul）挪进前一个 li。已经实现（`fold_nested_lists`），
+   但这一条的语料里 `- - ` 那种是 ul.li.ul（本来就对），所以没推动数字。
+
+另外探针确认：Go 的 DOM→AST 里 `- - ` 是 `NodeList > NodeListItem > NodeList > NodeListItem`，
+和我们的结构一样；但 Go 渲染出来是 `-`、我们是 `- -`。**差异在渲染，不在 AST。**
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
