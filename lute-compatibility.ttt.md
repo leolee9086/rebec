@@ -195,6 +195,24 @@ Lute 用的是 `golang.org/x/net/html`（`util.ParseHTML`），rebec 现在只�
 
 所以顺序是：**HTML 解析器 → genASTByVditorDOM → adjustVditorDOM**，每步都能单独拿差分验。
 
+### adjustVditorDOM：已做前五步，但**没有推动数字**
+
+已实现（对应 vditor_wysiwyg.go:175-234 的前五步）：
+`removeEmptyNodes`（含 `searchEmptyNodes`、`isInline`、`prefixSpaces`/`suffixSpaces`）、
+`removeHighlightJSSpans`、`removeWbr`、`mergeVditorDOMList0`、`adjustVditorDOMListList`。
+另外给实体表补了 `ZeroWidthSpace` 等十几个常用命名实体。
+
+**实测 vditor2md 仍是 1584，两条改动都没有推动通过数。**
+也就是说我以为的成因（空节点 / 未解实体）至少有一个是错的。
+`&ZeroWidthSpace;` 那十几条的真因还没查清：
+如果它在 HTML 块里，`code_tokens` 取的就是已解码的文本，不该出现实体；
+需要拿 `dom_dbg` 打一条具体用例出来看。
+
+还没做的 adjust 步骤：`adjustVditorDOMListTight0`（要 `isTightList`）、
+`adjustVditorDOMListItemInP`、`removeCodeCode`、`adjustVditorDOMCodeA`、`adjustTag`、
+`mergeSameStrong`、`adjustTableCode`、`adjustMath`、`adjustNoscriptImg`、`adjustBlockInTable`。
+
+教训：改完之后没推动数字，就当没改对，别把它当成进展。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
