@@ -186,7 +186,9 @@ impl Parser {
         if !valid {
             return false;
         }
-        // 摘掉开头的 [ ]、[x] 或 [X]
+        // 摘掉开头的 [ ]、[x] 或 [X]。
+        // 注意**不要**顺手把后面的空格也摘掉：实测那样会让 RenderJSON 掉 25 条，
+        // 说明 Go 解析出来的文本是带前导空格的，两个空格的问题归格式化渲染器管。
         self.nodes[block].tokens = tokens[3..].to_vec();
 
         // 段落里先放上标记节点，对应 Lute 的 PrependChild

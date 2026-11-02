@@ -154,6 +154,10 @@ impl<'a> FormatRenderer<'a> {
                 let mut tokens = data_bytes(node);
                 // 任务列表标记后面已经写了一个空格，文本自己的前导空格要裁掉，
                 // 否则会出现 `- [ ]  foo` 这种两个空格。
+                // 实测：去掉这条会让 format 掉 27 条、RenderJSON 掉 25 条，
+                // 说明 markdown 解析出来的文本确实带前导空格。
+                // 代价是 Vditor IR DOM 那条路的任务项会少一个空格（23 条），
+                // 这条差异先记着，等把两条路的文本来源分开再说。
                 let after_task_marker = previous
                     .map(|before| {
                         before.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker")

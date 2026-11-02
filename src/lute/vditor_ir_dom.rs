@@ -796,7 +796,12 @@ fn gen_span_ir(dom: &mut Dom, id: NodeId, data_type: &str, builder: &mut AstBuil
         }
         "code-block-info" => {
             let info = dom.dom_text(id).replace(ZWSP, "");
-            builder.push(json!({"Type": "NodeCodeBlockFenceInfoMarker", "Data": info}));
+            // CodeBlockInfo 是 []byte，JSON 里要 base64 编码；直接写原串的话
+            // 格式化渲染器解码出来是乱码（见 format.rs 的 InfoMarker 分支）。
+            builder.push(json!({
+                "Type": "NodeCodeBlockFenceInfoMarker",
+                "CodeBlockInfo": base64_encode(info.as_bytes()),
+            }));
             return true;
         }
         "code-block-close-marker" => {
