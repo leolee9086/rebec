@@ -112,7 +112,12 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
         if content.is_empty() {
             return;
         }
-        builder.push(json!({"Type": "NodeText", "Data": content}));
+        // 链接文字里的文本节点是 NodeLinkText，不是 NodeText
+        let in_link = dom
+            .parent(id)
+            .is_some_and(|parent| dom.kind(parent) == NodeKind::Element && dom.tag(parent) == "a");
+        let node_type = if in_link { "NodeLinkText" } else { "NodeText" };
+        builder.push(json!({"Type": node_type, "Data": content}));
         return;
     }
     if dom.kind(id) != NodeKind::Element {
@@ -312,17 +317,25 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
             }
             let href = dom.attr(id, "href").unwrap_or("").to_string();
             let title = dom.attr(id, "title").unwrap_or("").to_string();
-            let mut children: Vec<Value> = vec![json!({"Type": "NodeOpenBracket"})];
-            children.push(json!({"Type": "NodeLinkText", "Data": link_text}));
-            children.push(json!({"Type": "NodeCloseBracket"}));
-            children.push(json!({"Type": "NodeOpenParen"}));
-            children.push(json!({"Type": "NodeLinkDest", "Data": href}));
-            if !title.is_empty() {
-                children.push(json!({"Type": "NodeLinkSpace"}));
-                children.push(json!({"Type": "NodeLinkTitle", "Data": title}));
+            // 先进 NodeLink 并写开括号，然后走孩子（文本会变成 NodeLinkText），
+            // 最后补上括号目标与收尾——这样链接文字里的行内代码、强调都不会丢
+            builder.enter(json!({
+                "Type": "NodeLink",
+                "Data": "a",
+                "Children": [{"Type": "NodeOpenBracket"}],
+            }));
+            for child in dom.children(id).to_vec() {
+                gen_ast(dom, child, builder, options);
             }
-            children.push(json!({"Type": "NodeCloseParen"}));
-            builder.push(json!({"Type": "NodeLink", "Children": children}));
+            builder.push(json!({"Type": "NodeCloseBracket"}));
+            builder.push(json!({"Type": "NodeOpenParen"}));
+            builder.push(json!({"Type": "NodeLinkDest", "Data": href}));
+            if !title.is_empty() {
+                builder.push(json!({"Type": "NodeLinkSpace"}));
+                builder.push(json!({"Type": "NodeLinkTitle", "Data": title}));
+            }
+            builder.push(json!({"Type": "NodeCloseParen"}));
+            builder.leave();
         }
         "img" => {
             let class = dom.attr(id, "class").unwrap_or("");
