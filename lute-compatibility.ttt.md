@@ -231,11 +231,15 @@ HTML 实体名最长能到三十几个字符，上限现在是 40，只当防跑
 
 - Go 的列宽是 `ast.Node.TokenLen()`，实现是遍历子树累加 `lex.BytesShowLength(n.Tokens)`。
 - 11 = 2 个反引号 + 9 个字符的 `foo\|bar`。也就是说**表格里代码块的内容在 AST 里就是带反斜杠的**。
-- 这条 DOM→AST 的路上，内容是从 DOM 取的原文 `foo|bar`（7 字节），`\|` 是转义，
-  是 `adjustTableCode`（vditor_wysiwyg.go:427，56 行）在补的。
+- 这条 DOM→AST 的路上，内容是从 DOM 取的原文 `foo|bar`（7 字节）。
 
-所以这组的正解不是去改宽度计算，而是先把 `adjustTableCode` 做出来。
-我没有为了让它变窄去糊一个特判。
+**我一度以为成因是 `adjustTableCode`，读完全码发现不是** ——
+那个函数（vditor_wysiwyg.go:427）处理的是 highlight.js 的表格布局
+（删 `td.gutter`、把 `td.code` 下的 div 改成 pre），和 `|` 转义无关。
+所以成因**仍未确认**，下一步应该用 `dom_dbg` 把一条用例的 AST 打出来，
+看清单元格里到底有没有那两个标记的 Tokens，再动。
+
+没有为了让数字变好看去糊特判。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
