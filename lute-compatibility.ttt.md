@@ -480,6 +480,18 @@ len=17 NodeText("b ") NodeStrong("strong",len=6) NodeText(" im")
   同样 6 passed。所以那一行不是重复，是适配器仓库把引擎测试当成自己的前提。
 - `pnpm smoke`（dsh-session-sy）：输出 `addon 解析 = NodeDocument` 与 `bin 解析 = NodeDocument`，
   说明 NAPI 插件和命令行二进制两条路都能跑通。
+### 工具链的坑：PowerShell 会吃掉参数里的双引号
+
+之前所有「把 DOM 直接喂给探针」的实验，只要 DOM 里带双引号，参数就会被截断，
+拿到的结论全是错的。探针已经改成可以从标准输入读：参数写 `-`。
+
+改正之后 #515 的探针输出才和基准对上：AST 里只有一个 `NodeHTMLBlock`，
+内容在第一个空行处就结束了（68 字节），后面的 HTML 直接丢掉；我们保留全文，所以比 Go 长。
+
+这正是 CommonMark 里「HTML 块遇到空行就结束」的规则在起作用。
+下一步要查那个 `NodeHTMLBlock` 的 tokens 是从 DOM 里哪个文本节点取的
+（`vditor_wysiwyg.go:1106-1135`，`codeTokens = n.FirstChild.FirstChild.Data`），
+以及我们的 DOM 解析是不是把那一段拆成了多个节点。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
