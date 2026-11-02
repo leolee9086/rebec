@@ -63,6 +63,21 @@ impl AstBuilder {
     }
 }
 
+/// 只做 DOM → AST，不渲染。调试用：把中间那棵树打出来看。
+pub fn vditor_dom_to_ast(html: &str, options: &RenderOptions) -> Value {
+    let mut cleaned = html.replace(FRONT_END_CARET, "");
+    cleaned = cleaned.replace("\t\n", "\n");
+    cleaned = cleaned.replace("    \n", "  \n");
+    let (mut dom, root) = parse_html(&cleaned);
+    adjust_vditor_dom(&mut dom, root);
+    let mut builder = AstBuilder::new();
+    for child in dom.children(root).to_vec() {
+        gen_ast(&mut dom, child, &mut builder, options);
+    }
+    let mut tree = builder.finish();
+    fixup_ast(&mut tree);
+    tree
+}
 /// 对应 VditorDOM2Md。
 pub fn vditor_dom_to_md(html: &str, options: &RenderOptions) -> String {
     let mut cleaned = html.replace(FRONT_END_CARET, "");

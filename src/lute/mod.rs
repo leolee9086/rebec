@@ -264,6 +264,10 @@ impl Lute {
     pub fn vditor_dom_to_md(&self, dom: &str) -> String {
         vditor_dom::vditor_dom_to_md(dom, &self.render_options)
     }
+    /// 只做 Vditor DOM → AST，不渲染。调试用。
+    pub fn vditor_dom_to_ast(&self, dom: &str) -> serde_json::Value {
+        vditor_dom::vditor_dom_to_ast(dom, &self.render_options)
+    }
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。
     pub fn render_json(&self, markdown: &str) -> String {
         let mut source = markdown.to_string();

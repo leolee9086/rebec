@@ -247,7 +247,26 @@ highlight.js 的表格布局（删 `td.gutter`、把 `td.code` 下的 div 改成
 我们的 `format` 输出和 Go 的 `format` 一样是 9。
 
 补了标记 `Data` 之后 7→9，但还差 2，通过数没变。这 2 的来历**仍未查清**，
-下一步应该把 DOM→AST 出来的那棵 AST 直接打出来看，而不是继续算术。
+**已经把 AST 打出来了**（`dom_dbg --ast`）：
+
+```
+NodeTableCell
+  NodeCodeSpan  CodeMarkerLen=1
+    NodeCodeSpanOpenMarker  Data="`"
+    NodeCodeSpanContent     Data="foo|bar"
+    NodeCodeSpanCloseMarker Data="`"
+```
+
+合计 9，和 Go 的 `format` 一致，但 `vditor2md` 要 11。
+
+看 DOM 的话，`<code>` 两边各有一个零宽空格文本节点：
+`<th>​<code data-marker="`">​foo|bar</code>​</th>`。
+两个零宽空格 + 标记 2 + 内容 7 恰好是 11 —— 这是个很可疑的巧合，
+但 gen_ast 的文本分支会把只含零宽空格的节点丢掉（Go 那边也一样丢），
+所以它们按理进不了 AST。**这条对不上，还没解释清楚。**
+
+下一步要么在 Go 那边加一个临时探针把 TokenLen 打出来，要么先放下这 19 条去做别的组。
+继续在本地做算术没有意义。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
