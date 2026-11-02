@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 1748   | 449  |
+| vditor2md | 0     | 1919   | 278  |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,7 +163,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：1748/2197
+### vditor2md 进度：1919/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
@@ -205,9 +205,15 @@ Lute 用的是 `golang.org/x/net/html`（`util.ParseHTML`），rebec 现在只�
 
 **实测 vditor2md 仍是 1584，两条改动都没有推动通过数。**
 也就是说我以为的成因（空节点 / 未解实体）至少有一个是错的。
-`&ZeroWidthSpace;` 那十几条的真因还没查清：
-如果它在 HTML 块里，`code_tokens` 取的就是已解码的文本，不该出现实体；
-需要拿 `dom_dbg` 打一条具体用例出来看。
+`&ZeroWidthSpace;` 那批**已查清并修掉**（一条就带回 171 条）：
+
+Go 在 genAST 之后还有一段 `ast.Walk` 修正（vditor_wysiwyg.go:143-152），
+对 `NodeInlineHTML`/`NodeCodeSpanContent`/`NodeHTMLBlock`/`NodeCodeBlockCode`/
+`NodeMathBlockContent`/`NodeInlineMathContent` 这几类节点**再解一次实体**。
+DOM 解析只解了一层（`&amp;ZeroWidthSpace;` → `&ZeroWidthSpace;`），
+第二次 unescape 才把它变成真正的零宽空格，最后被 `ReplaceAll(markdown, Zwsp, "")` 剥掉。
+
+rebec 里对应 `fixup_ast`。
 
 还没做的 adjust 步骤：`adjustVditorDOMListTight0`（要 `isTightList`）、
 `adjustVditorDOMListItemInP`、`removeCodeCode`、`adjustVditorDOMCodeA`、`adjustTag`、

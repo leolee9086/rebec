@@ -75,7 +75,8 @@ pub fn vditor_dom_to_md(html: &str, options: &RenderOptions) -> String {
     for child in dom.children(root).to_vec() {
         gen_ast(&mut dom, child, &mut builder, options);
     }
-    let tree = builder.finish();
+    let mut tree = builder.finish();
+    fixup_ast(&mut tree);
 
     let markdown = super::format::FormatRenderer::new(options).render(&tree);
     markdown.replace('\u{200b}', "")
@@ -956,5 +957,34 @@ fn adjust_vditor_dom_list_list(dom: &mut Dom, id: NodeId) {
     }
     for child in dom.children(id).to_vec() {
         adjust_vditor_dom_list_list(dom, child);
+    }
+}
+
+/// 对应 vditorDOM2Md 里那段 ast.Walk 修正：
+/// HTML、代码、行内数学这几类节点要把实体再解一次。
+fn fixup_ast(node: &mut Value) {
+    let node_type = node
+        .get("Type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if matches!(
+        node_type.as_str(),
+        "NodeInlineHTML"
+            | "NodeCodeSpanContent"
+            | "NodeHTMLBlock"
+            | "NodeCodeBlockCode"
+            | "NodeMathBlockContent"
+            | "NodeInlineMathContent"
+    ) {
+        if let Some(data) = node.get("Data").and_then(Value::as_str) {
+            let unescaped = super::dom::unescape_entities(data);
+            node["Data"] = json!(unescaped);
+        }
+    }
+    if let Some(children) = node.get_mut("Children").and_then(Value::as_array_mut) {
+        for child in children.iter_mut() {
+            fixup_ast(child);
+        }
     }
 }
