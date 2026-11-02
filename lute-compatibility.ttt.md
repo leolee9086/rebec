@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 2175   | 22   |
+| vditor2md | 0     | 2176   | 21   |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,7 +163,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：2175/2197
+### vditor2md 进度：2176/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
@@ -525,6 +525,21 @@ len=17 NodeText("b ") NodeStrong("strong",len=6) NodeText(" im")
 改法：文字为空时再看一眼子节点里有没有 `img`，有就继续走孩子。
 注意不能把判空全删掉——`[](https://b3log.org)` 这种纯空链接 Go 确实输出空行（#164/#165），
 删过头会把这俩弄坏。这一处 2171 → 2175。
+### 表格里的 `<br />`（#813）：trim 只能用来判空，不能写回
+
+输入 `| bar <br /> baz |`，Go 的 AST 是：
+
+```
+NodeText "bar " | NodeInlineHTML "<br />" | NodeText " baz"
+```
+
+我们的是 `"bar"` / `"baz"`，两边空格没了，列宽也跟着差 2。
+
+原因在 `searchEmptyNodes` 的文本分支：Go 的写法是
+`data := strings.TrimLeft(n.Data, " ")` —— 这个 `data` 是**局部变量**，
+只用来判断「是不是空节点」，`n.Data` 本身没被改。
+我们的移植版把 trim 之后的值写回了 `dom.nodes[id].data`，于是空格被吃掉。
+把这个写回去掉就好。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

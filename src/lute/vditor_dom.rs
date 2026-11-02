@@ -962,6 +962,9 @@ fn search_empty_nodes(dom: &mut Dom, id: NodeId, empties: &mut Vec<NodeId>) {
                 dom.nodes[id].data = data;
             }
         } else if kind == NodeKind::Text {
+            // 注意：算出来的 data 只用来判空，**不能写回节点**。
+            // Go 那边（vditor_wysiwyg.go:584-595）的 data 是个局部变量，
+            // 写回去会把 `bar <br /> baz` 两边的空格吃掉。
             let mut data = dom.nodes[id].data.trim_matches(' ').to_string();
             while data.contains("\n\n") {
                 data = data.replace("\n\n", "");
@@ -970,7 +973,6 @@ fn search_empty_nodes(dom: &mut Dom, id: NodeId, empties: &mut Vec<NodeId>) {
                 empties.push(id);
                 return;
             }
-            dom.nodes[id].data = data;
         }
 
         if let Some(parent) = dom.parent(id) {
