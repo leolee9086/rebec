@@ -163,9 +163,6 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
         "hr" => {
             builder.push(json!({"Type": "NodeThematicBreak", "Data": ""}));
         }
-        "br" => {
-            builder.push(json!({"Type": "NodeHardBreak", "Data": ""}));
-        }
         "blockquote" => {
             let content = dom.text_content(id).trim().to_string();
             if content.is_empty() || content == "&gt;" || content == "\u{2038}" {
@@ -224,6 +221,51 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 gen_ast(dom, child, builder, options);
             }
             builder.leave();
+        }
+        "code" => {
+            let Some(first) = dom.first_child(id) else {
+                return;
+            };
+            let content = dom.nodes[first].data.replace('\u{200b}', "");
+            if content.is_empty() {
+                return;
+            }
+            if data_type == "html-inline" {
+                // 所见即所得的行级 HTML
+                builder.push(json!({"Type": "NodeInlineHTML", "Data": content}));
+                return;
+            }
+            let marker = dom.attr(id, "data-marker").unwrap_or("").to_string();
+            let marker = if marker.is_empty() { "`".to_string() } else { marker };
+            // 内容本身以反引号开头时两头补一个空格，否则会和标记符黏在一起
+            let content = if content.starts_with('`') {
+                format!(" {content} ")
+            } else {
+                content
+            };
+            builder.push(json!({
+                "Type": "NodeCodeSpan",
+                "CodeMarkerLen": marker.len(),
+                "Children": [
+                    {"Type": "NodeCodeSpanOpenMarker"},
+                    {"Type": "NodeCodeSpanContent", "Data": content},
+                    {"Type": "NodeCodeSpanCloseMarker"},
+                ],
+            }));
+        }
+        "br" => {
+            if let Some(parent) = dom.parent(id) {
+                let parent_tag = dom.tag(parent).to_string();
+                if parent_tag == "td" || parent_tag == "th" {
+                    // 表格里：结尾的 br 直接丢掉，中间的输出行级 HTML
+                    if dom.next_sibling(id).is_none() {
+                        return;
+                    }
+                    builder.push(json!({"Type": "NodeInlineHTML", "Data": "<br />"}));
+                    return;
+                }
+            }
+            builder.push(json!({"Type": "NodeHardBreak", "Data": ""}));
         }
         "pre" => {
             gen_pre(dom, id, builder, options);
