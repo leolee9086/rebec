@@ -684,6 +684,28 @@ Go 的内部 `vditorDOM2Md` 是原样返回的，删 ZWSP 是**公开入口** `V
 说明 Spin 的「Md→DOM」那半本来就是全对，卡的一直是「DOM→Md」。
 
 这也解释了为什么 266 条差异都是同一个形状：文档里只要有撑空元素的 ZWSP，回来就没了。
+### `SpinVditorSVDOM` 没有入口替换（spinSv 1697 → 2197 全通过）
+
+看 `vditor_sv.go:22-35`：
+
+```go
+func (lute *Lute) SpinVditorSVDOM(markdown string) (ovHTML string) {
+    if editor.Caret == strings.TrimSpace(markdown) { … }
+    tree := parse.Parse("", []byte(markdown), …)
+    output := renderer.Render()
+    ovHTML = strings.ReplaceAll(string(output), editor.Caret, "<wbr>")
+    return
+}
+```
+
+注意它**只做出口替换**，入口不把 `<wbr>` 换成 `‸`。我们原来照着另外两个 Spin
+也做了入口替换，于是文档正文里本来就有的 `<wbr>` 文本被当成了插入符，
+输出里该被转义成 `&lt;wbr&gt;` 的地方变成了裸 `<wbr>`。
+
+去掉入口替换、并把那个「只有插入符」的特殊情况补上（用 Go 的 `render.NewlineSV`
+原样），1697 → **2197**。
+
+教训：三个 Spin 看起来长得像，实际入口处理各不一样，得一个一个对源码。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

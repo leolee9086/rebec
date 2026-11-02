@@ -311,9 +311,16 @@ impl Lute {
     }
 
     /// 对应 `SpinVditorSVDOM`：注意它吃的是 **markdown**，不是 DOM。
+    ///
+    /// 和另外两个 Spin 不一样，它**没有入口替换**（`vditor_sv.go:22-35`）：
+    /// 直接把 markdown 拿去渲染，只在出口把 `‸` 换回 `<wbr>`。
+    /// 入口多换一次会把正文里本来就有的 `<wbr>` 文本当成插入符。
     pub fn spin_vditor_sv_dom(&self, markdown: &str) -> String {
-        let text = markdown.replace(vditor::FRONT_END_CARET, &vditor::CARET.to_string());
-        let output = self.md2vditor_sv_dom(&text);
+        // 对应 Go 里那个「只有插入符」的特殊情况
+        if markdown.trim() == vditor::CARET.to_string() {
+            return "<span data-type=\"text\"><wbr></span><span data-type=\"newline\"><br /><span style=\"display: none\">\n</span></span>".to_string();
+        }
+        let output = self.md2vditor_sv_dom(markdown);
         output.replace(vditor::CARET, vditor::FRONT_END_CARET)
     }
 
