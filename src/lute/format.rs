@@ -149,7 +149,28 @@ impl<'a> FormatRenderer<'a> {
                 Status::Continue
             }
             "NodeText" => {
-                let tokens = data_bytes(node);
+                let mut tokens = data_bytes(node);
+                // 任务列表标记后面已经写了一个空格，文本自己的前导空格要裁掉，
+                // 否则会出现 `- [ ]  foo` 这种两个空格。
+                let after_task_marker = previous
+                    .map(|before| {
+                        before.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker")
+                    })
+                    .unwrap_or(true);
+                if after_task_marker
+                    && self.last_out.ends_with(' ')
+                    && list_data_of_ancestor(ancestors, 2)
+                        .and_then(|data| data.get("Typ"))
+                        .and_then(Value::as_u64)
+                        == Some(3)
+                    && tokens.first() == Some(&b' ')
+                {
+                    tokens.remove(0);
+                }
+                // 列表段落里看起来像 setext 标记的行要插反斜杠，
+                // 否则回写 Markdown 会被当成标题线（和 SV 渲染器共用同一套规则）
+                let tokens = super::vditor_sv::escape_setext_markers_in_list_paragraph(
+                    node, ancestors, tokens);
                 self.write(&tokens);
                 Status::Continue
             }
@@ -361,6 +382,38 @@ impl<'a> FormatRenderer<'a> {
                 Status::Continue
             }
             "NodeEmoji" | "NodeEmojiUnicode" | "NodeEmojiImg" => Status::Continue,
+            "NodeYamlFrontMatter" => {
+                self.newline();
+                Status::Continue
+            }
+            "NodeYamlFrontMatterOpenMarker" | "NodeYamlFrontMatterCloseMarker" => {
+                self.write_str("---");
+                self.write_str("\n");
+                Status::Continue
+            }
+            "NodeYamlFrontMatterContent" => {
+                let tokens = data_bytes(node);
+                self.write(&tokens);
+                self.write_str("\n");
+                Status::Continue
+            }
+            "NodeFootnotesRef" => {
+                let tokens = data_bytes(node);
+                self.write_str("[");
+                self.write(&tokens);
+                self.write_str("]");
+                Status::Continue
+            }
+            "NodeFootnotesDefBlock" => Status::Continue,
+            "NodeFootnotesDef" => {
+                // 定义行写 `[label]: `，后续行整体缩进四格（在 exit 里做）
+                self.push_buffer();
+                let tokens = data_bytes(node);
+                self.write_str("[");
+                self.write(&tokens);
+                self.write_str("]: ");
+                Status::Continue
+            }
             "NodeCodeSpan" => {
                 // AutoSpace 开了的话，行内代码两边看情况补空格
                 if self.options.auto_space {
@@ -483,7 +536,7 @@ impl<'a> FormatRenderer<'a> {
             "NodeTableHead" => Status::Continue,
             "NodeTableRow" => Status::Continue,
             "NodeTableCell" => {
-                let width = subtree_token_len(node);
+                let width = subtree_display_width(node);
                 let max = self
                     .cell_max_width
                     .get(&cell_key(node))
@@ -678,6 +731,10 @@ impl<'a> FormatRenderer<'a> {
                 self.render_blockquote_exit(node, ancestors);
                 Status::Continue
             }
+            "NodeFootnotesDef" => {
+                self.render_footnotes_def_exit();
+                Status::Continue
+            }
             "NodeLinkRefDef" => {
                 self.write_str("\n");
                 Status::Continue
@@ -687,7 +744,7 @@ impl<'a> FormatRenderer<'a> {
                 Status::Continue
             }
             "NodeTableCell" => {
-                let width = subtree_token_len(node);
+                let width = subtree_display_width(node);
                 let max = self
                     .cell_max_width
                     .get(&cell_key(node))
@@ -862,13 +919,46 @@ impl<'a> FormatRenderer<'a> {
         }
     }
 
+    /// 对应 renderFootnotesDef 的退出部分：首行不动，后面每行缩进四格。
+    fn render_footnotes_def_exit(&mut self) {
+        let content = self.stack.pop().unwrap_or_default();
+        let mut indented = String::with_capacity(content.len() + 16);
+        for (index, line) in content.split('\n').enumerate() {
+            if index == 0 {
+                indented.push_str(line);
+                indented.push('\n');
+            } else if line.is_empty() {
+                indented.push('\n');
+            } else {
+                indented.push_str("    ");
+                indented.push_str(line);
+                indented.push('\n');
+            }
+        }
+        self.current().push_str(&indented);
+        self.touch(&indented);
+    }
+
     /// 对应 renderBlockquote 的退出部分：把整段每行加上 `> ` 前缀。
     fn render_blockquote_exit(&mut self, node: &Value, ancestors: &[&Value]) {
         let content = self.stack.pop().unwrap_or_default();
         let mut lines: Vec<&str> = content.split('\n').collect();
-        // 末尾的空白行全部去掉：它们只是段落收尾留下的换行，
-        // 保留就会多出一行孤零零的 `>`。中间的空白行要留着（引用块内部的分段）。
+        // 末尾的空白行：直接放在文档里的引用块全部去掉；
+        // 嵌在其他块里（列表项、另一个引用块）的要留一行，那一行会变成 `>`。
+        // 判据看父节点是不是文档，不能看缓冲栈深度——
+        // 文档节点自己也会压一层，用栈深度判永远是 false，上一轮就是这么错的。
+        let nested = ancestors
+            .last()
+            .and_then(|parent| parent.get("Type"))
+            .and_then(Value::as_str)
+            .map(|parent_type| parent_type != "NodeDocument")
+            .unwrap_or(false);
+        let keep = usize::from(nested);
         while lines.len() > 1 && is_blank_line(lines[lines.len() - 1]) {
+            let trailing = lines.iter().rev().take_while(|line| is_blank_line(line)).count();
+            if trailing <= keep {
+                break;
+            }
             lines.pop();
         }
 
@@ -935,7 +1025,7 @@ impl<'a> FormatRenderer<'a> {
                     .and_then(Value::as_array)
                     .and_then(|cells| cells.get(col))
                 {
-                    max = max.max(subtree_token_len(cell));
+                    max = max.max(subtree_display_width(cell));
                 }
             }
             for row in &rows {
@@ -970,7 +1060,7 @@ impl<'a> FormatRenderer<'a> {
                 .cell_max_width
                 .get(&cell_key(th))
                 .copied()
-                .unwrap_or_else(|| subtree_token_len(th));
+                .unwrap_or_else(|| subtree_display_width(th));
             match table_cell_align(th) {
                 0 => {
                     self.write_str("| -");
@@ -1220,6 +1310,14 @@ fn is_block_type(node_type: &str) -> bool {
     )
 }
 
+/// 取第 depth 层祖先的 ListData（1 = 父节点，2 = 祖父……）。
+///
+/// 对应 `node.Parent.Parent.ListData` 这种写法。
+fn list_data_of_ancestor<'a>(ancestors: &[&'a Value], depth: usize) -> Option<&'a Value> {
+    let index = ancestors.len().checked_sub(depth)?;
+    ancestors.get(index)?.get("ListData")
+}
+
 /// 对应 lex.IsBlank：只含空格或制表符（不含换行）。
 fn is_blank_line(line: &str) -> bool {
     line.chars().all(|ch| ch == ' ' || ch == '\t')
@@ -1230,6 +1328,24 @@ fn cell_key(node: &Value) -> usize {
     node as *const Value as usize
 }
 
+/// 单个字符串的显示宽度：非 ASCII 算 2 格。
+fn text_display_width(text: &str) -> usize {
+    text.chars()
+        .map(|ch| if ch.len_utf8() > 1 { 2 } else { 1 })
+        .sum()
+}
+
+/// 子树的显示宽度。表格列宽用的是这个，不是字节数——
+/// `| 表头 |` 和 `| item1 |` 要能对齐。
+fn subtree_display_width(node: &Value) -> usize {
+    let mut total = text_display_width(&String::from_utf8_lossy(&data_bytes(node)));
+    if let Some(children) = node.get("Children").and_then(Value::as_array) {
+        for child in children {
+            total += subtree_display_width(child);
+        }
+    }
+    total
+}
 /// 对应 ast.Node.TokenLen：子树里所有 Tokens 的字节数之和。
 fn subtree_token_len(node: &Value) -> usize {
     let mut total = data_bytes(node).len();

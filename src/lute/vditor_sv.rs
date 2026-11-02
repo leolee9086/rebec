@@ -1288,7 +1288,7 @@ fn previous_node_text(previous: Option<&Value>) -> String {
 // 回写成 Markdown 会被当成 setext 标题线，所以渲染器要提前插一个反斜杠。
 
 /// 对应 escapeSetextHeadingMarkersInListParagraph。
-fn escape_setext_markers_in_list_paragraph(
+pub fn escape_setext_markers_in_list_paragraph(
     node: &Value,
     ancestors: &[&Value],
     tokens: Vec<u8>,
