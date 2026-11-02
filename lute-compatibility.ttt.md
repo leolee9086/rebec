@@ -421,6 +421,35 @@ Go 的 v2md 在 `lu` 和 `$` 之间有一个空行、我们没有；末尾那一
 `<sup data-type="footnotes-ref" data-footnotes-label="^label">1</sup>`。
 我一开始把分支写在 span 的 match 里，所以从没命中过。
 改成与标签无关的判断（看 data-type）之后就对了。
+### 数学块那组（#991/#997）的成因：块级子节点会被提到段落外面
+
+输入 `lu$a^2$te`，DOM 是 `<p>lu<div data-type=math-block>…</div>te</p>`（块套在段落里）。
+
+我们和 Go 拿**同一个 DOM** 喂 `VditorDOM2Md`，拿到的是不同的 AST：
+
+```
+Go:
+  NodeDocument
+    NodeParagraph "p"
+      NodeText "lu"
+    NodeMathBlock "pre"        ← 提出来了，不在段落里
+    NodeText "te"              ← 也提出来了
+    NodeParagraph "p"          ← 末尾还挂了一个空段落
+
+rebec:
+  NodeDocument
+    NodeParagraph "p"
+      NodeText "lu"
+      NodeMathBlock "pre"      ← 我们把它留在段落里了
+      NodeText "te"
+```
+
+这解释了 `lu` 和 `$` 之间少的那一个换行（Go 的段落收尾在数学块**之前**就发生了），
+也解释了末尾多出来的换行。
+
+要修就得在 gen_ast 的 paragraph 分支里：遇到块级子节点时先把段落收掉，
+把块和后续兄弟提到父层，并在末尾补一个空段落。具体机制是 `tree.Context.Tip`
+的换入换出，还没读透。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
