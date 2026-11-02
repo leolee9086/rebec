@@ -796,6 +796,8 @@ fn gen_inline_wrapper(
 
     builder.enter(json!({
         "Type": node_type,
+        // Go 的 Tokens 里存的是标签名（strong/em/del），表格列宽会把它算进去
+        "Data": dom.tag(id).to_string(),
         "Children": [{"Type": open_type, "Data": marker.clone()}],
     }));
     for child in dom.children(id).to_vec() {
