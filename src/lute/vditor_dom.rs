@@ -69,10 +69,10 @@ pub fn vditor_dom_to_md(html: &str, options: &RenderOptions) -> String {
     cleaned = cleaned.replace("\t\n", "\n");
     cleaned = cleaned.replace("    \n", "  \n");
 
-    let (dom, root) = parse_html(&cleaned);
+    let (mut dom, root) = parse_html(&cleaned);
     let mut builder = AstBuilder::new();
     for child in dom.children(root).to_vec() {
-        gen_ast(&dom, child, &mut builder, options);
+        gen_ast(&mut dom, child, &mut builder, options);
     }
     let tree = builder.finish();
 
@@ -83,7 +83,7 @@ pub fn vditor_dom_to_md(html: &str, options: &RenderOptions) -> String {
 /// 对应 genASTByVditorDOM。
 ///
 /// 目前覆盖已读完源码的那部分标签；其余一律继续走孩子，避免静默丢内容。
-fn gen_ast(dom: &Dom, id: NodeId, builder: &mut AstBuilder, options: &RenderOptions) {
+fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &RenderOptions) {
     let data_render = dom.attr(id, "data-render").unwrap_or("");
     if data_render == "1" || data_render == "2" {
         return;
@@ -228,6 +228,15 @@ fn gen_ast(dom: &Dom, id: NodeId, builder: &mut AstBuilder, options: &RenderOpti
         "pre" => {
             gen_pre(dom, id, builder, options);
         }
+        "em" | "i" => {
+            gen_inline_wrapper(dom, id, builder, options, InlineKind::Emphasis);
+        }
+        "strong" | "b" => {
+            gen_inline_wrapper(dom, id, builder, options, InlineKind::Strong);
+        }
+        "del" | "s" | "strike" => {
+            gen_inline_wrapper(dom, id, builder, options, InlineKind::Strikethrough);
+        }
         _ => {
             for child in dom.children(id).to_vec() {
                 gen_ast(dom, child, builder, options);
@@ -294,7 +303,7 @@ fn list_item_marker(dom: &Dom, id: NodeId) -> String {
 }
 
 /// 对应 atom.Pre 那段：代码块 / 数学块 / YAML 头。
-fn gen_pre(dom: &Dom, id: NodeId, builder: &mut AstBuilder, options: &RenderOptions) {
+fn gen_pre(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &RenderOptions) {
     let Some(code) = dom.first_child(id) else {
         return;
     };
@@ -395,4 +404,92 @@ fn base64_encode(input: &[u8]) -> String {
         }
     }
     out
+}
+
+/// 行内包装的三种类型。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineKind {
+    Emphasis,
+    Strong,
+    Strikethrough,
+}
+
+/// 对应 genASTByVditorDOM 里 em/i、strong/b、del/s 三段。
+///
+/// 三段的骨架完全一样，只是节点类型与标记名不同，所以合成一个函数。
+fn gen_inline_wrapper(
+    dom: &mut Dom,
+    id: NodeId,
+    builder: &mut AstBuilder,
+    options: &RenderOptions,
+    kind: InlineKind,
+) {
+    if dom.first_child(id).is_none() {
+        return;
+    }
+    if dom.text_content(id).trim().is_empty() {
+        return;
+    }
+
+    let attr_marker = dom.attr(id, "data-marker").unwrap_or("").to_string();
+    let (node_type, marker, open_type, close_type) = match kind {
+        InlineKind::Emphasis => {
+            let marker = if attr_marker.is_empty() { "*".to_string() } else { attr_marker };
+            let (open, close) = if marker == "_" {
+                ("NodeEmU8eOpenMarker", "NodeEmU8eCloseMarker")
+            } else {
+                ("NodeEmA6kOpenMarker", "NodeEmA6kCloseMarker")
+            };
+            ("NodeEmphasis", marker, open, close)
+        }
+        InlineKind::Strong => {
+            let marker = if attr_marker.is_empty() { "**".to_string() } else { attr_marker };
+            let (open, close) = if marker == "__" {
+                ("NodeStrongU8eOpenMarker", "NodeStrongU8eCloseMarker")
+            } else {
+                ("NodeStrongA6kOpenMarker", "NodeStrongA6kCloseMarker")
+            };
+            ("NodeStrong", marker, open, close)
+        }
+        InlineKind::Strikethrough => {
+            let (open, close) = if attr_marker == "~" {
+                ("NodeStrikethrough1OpenMarker", "NodeStrikethrough1CloseMarker")
+            } else {
+                ("NodeStrikethrough2OpenMarker", "NodeStrikethrough2CloseMarker")
+            };
+            ("NodeStrikethrough", attr_marker, open, close)
+        }
+    };
+
+    // 首尾空格要挪到节点外面：* foo * 这种写法会让强调标记失效
+    let first_child = dom.first_child(id).expect("上面判过非空");
+    let leading_space = dom.kind(first_child) == NodeKind::Text
+        && dom.nodes[first_child].data.starts_with(' ');
+    let last_child = dom.children(id).last().copied().expect("上面判过非空");
+    let trailing_space = dom.kind(last_child) == NodeKind::Text
+        && dom.nodes[last_child].data.ends_with(' ')
+        && first_child == last_child;
+    if leading_space {
+        let trimmed = dom.nodes[first_child].data.trim_start_matches(' ').to_string();
+        dom.nodes[first_child].data = trimmed;
+        builder.push(json!({"Type": "NodeText", "Data": " "}));
+    }
+    if trailing_space {
+        let trimmed = dom.nodes[first_child].data.trim_end_matches(' ').to_string();
+        dom.nodes[first_child].data = trimmed;
+    }
+
+    builder.enter(json!({
+        "Type": node_type,
+        "Children": [{"Type": open_type, "Data": marker.clone()}],
+    }));
+    for child in dom.children(id).to_vec() {
+        gen_ast(dom, child, builder, options);
+    }
+    builder.push(json!({"Type": close_type, "Data": marker}));
+    builder.leave();
+
+    if trailing_space {
+        builder.push(json!({"Type": "NodeText", "Data": " "}));
+    }
 }
