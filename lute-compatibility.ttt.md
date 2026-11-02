@@ -380,6 +380,19 @@ Go 的 v2md 在 `lu` 和 `$` 之间有一个空行、我们没有；末尾那一
 
 另外探针确认：Go 的 DOM→AST 里 `- - ` 是 `NodeList > NodeListItem > NodeList > NodeListItem`，
 和我们的结构一样；但 Go 渲染出来是 `-`、我们是 `- -`。**差异在渲染，不在 AST。**
+### Spin 系列与 VditorDOM2HTML 已实现（原先为零）
+
+| 方法 | 做法 |
+|---|---|
+| `SpinVditorDOM` | 前端插入符 `<wbr>` → 内部插入符 `‸` → `VditorDOM2Md` → `Md2VditorDOM` → 换回 |
+| `SpinVditorIRDOM` | 同上，中间换成 IR 渲染器 |
+| `SpinVditorSVDOM` | 注意它吃的是 **markdown** 不是 DOM |
+| `VditorDOM2HTML` | `Md2HTML(VditorDOM2Md(x))` |
+
+对照工具：探针（Go）和 `examples/spin_dbg.rs`（rebec）各打一遍同样的输入。
+实测 `foo **bar** baz` 这类输入下 `SPIN`、`SPINSV`、`D2HTML`、`V2MD` 四项逐字节一致；
+`SPINIR` 有个差异（Go 是 `<strong data-newline="1">bar</strong>`，我们把整个 strong 又套了一层），
+但那属于 `Md2VditorIRDOM` 的老问题，跟 Spin 这层管道无关。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

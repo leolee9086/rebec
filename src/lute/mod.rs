@@ -268,6 +268,38 @@ impl Lute {
     pub fn vditor_dom_to_ast(&self, dom: &str) -> serde_json::Value {
         vditor_dom::vditor_dom_to_ast(dom, &self.render_options)
     }
+
+    /// 对应 `SpinVditorDOM`：所见即所得模式下编辑时的自旋。
+    ///
+    /// 做法就是 Go 那三步：前端插入符换成一内部插入符 → 转成 markdown →
+    /// 再渲染回 Vditor DOM，最后把内部插入符换回前端的形式。
+    pub fn spin_vditor_dom(&self, dom: &str) -> String {
+        let text = dom.replace(vditor::FRONT_END_CARET, &vditor::CARET.to_string());
+        let markdown = self.vditor_dom_to_md(&text);
+        let output = self.md2vditor_dom(&markdown);
+        output.replace(vditor::CARET, vditor::FRONT_END_CARET)
+    }
+
+    /// 对应 `SpinVditorIRDOM`。
+    pub fn spin_vditor_ir_dom(&self, dom: &str) -> String {
+        let text = dom.replace(vditor::FRONT_END_CARET, &vditor::CARET.to_string());
+        let markdown = self.vditor_dom_to_md(&text);
+        let output = self.md2vditor_ir_dom(&markdown);
+        output.replace(vditor::CARET, vditor::FRONT_END_CARET)
+    }
+
+    /// 对应 `SpinVditorSVDOM`：注意它吃的是 **markdown**，不是 DOM。
+    pub fn spin_vditor_sv_dom(&self, markdown: &str) -> String {
+        let text = markdown.replace(vditor::FRONT_END_CARET, &vditor::CARET.to_string());
+        let output = self.md2vditor_sv_dom(&text);
+        output.replace(vditor::CARET, vditor::FRONT_END_CARET)
+    }
+
+    /// 对应 `VditorDOM2HTML`：Vditor DOM → 标准 HTML（Vditor.getHTML()）。
+    pub fn vditor_dom_to_html(&self, dom: &str) -> String {
+        let markdown = self.vditor_dom_to_md(dom);
+        self.md2html(&markdown)
+    }
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。
     pub fn render_json(&self, markdown: &str) -> String {
         let mut source = markdown.to_string();
