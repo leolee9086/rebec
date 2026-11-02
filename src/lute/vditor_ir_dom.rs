@@ -35,7 +35,10 @@ pub fn vditor_ir_dom_to_md(html: &str, options: &RenderOptions) -> String {
     let mut tree = builder.finish();
     fixup_ast(&mut tree);
 
-    super::format::FormatRenderer::new(options).render(&tree)
+    // 不裁任务标记后的前导空格：见 FormatRenderer::strip_task_marker_space 的注释
+    super::format::FormatRenderer::new(options)
+        .without_strip_task_marker_space()
+        .render(&tree)
 }
 
 /// 只做 DOM → AST，不渲染。调试用。

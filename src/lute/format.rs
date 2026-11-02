@@ -26,6 +26,13 @@ pub struct FormatRenderer<'a> {
     /// Go 是直接写在节点的 TableCellContentMaxWidth 字段上，
     /// 我们这边的 AST 是只读的 Value，所以放外面。
     cell_max_width: std::collections::HashMap<usize, usize>,
+    /// 任务标记后面那个前导空格要不要裁。
+    ///
+    /// 实测基准里两条路不一样：同一份 DOM，`vditor2md` 出 `- [ ] foo`（裁掉），
+    /// `ir2md` 出 `- [ ]  foo`（不裁）。Go 源码里没找到这个开关在哪，
+    /// 所以这里按实测结果显式区分：默认裁（所见即所得、markdown 那几条路），
+    /// Vditor IR DOM 那条路设成不裁。
+    strip_task_marker_space: bool,
 }
 
 impl<'a> FormatRenderer<'a> {
@@ -38,7 +45,14 @@ impl<'a> FormatRenderer<'a> {
             last_out: "\n".to_string(),
             writer: Writer::new(),
             cell_max_width: std::collections::HashMap::new(),
+            strip_task_marker_space: true,
         }
+    }
+
+    /// 关掉「任务标记后裁前导空格」。只有 Vditor IR DOM 那条路需要。
+    pub fn without_strip_task_marker_space(mut self) -> Self {
+        self.strip_task_marker_space = false;
+        self
     }
 
     pub fn render(mut self, tree: &Value) -> String {
@@ -163,7 +177,8 @@ impl<'a> FormatRenderer<'a> {
                         before.get("Type").and_then(Value::as_str) == Some("NodeTaskListItemMarker")
                     })
                     .unwrap_or(true);
-                if after_task_marker
+                if self.strip_task_marker_space
+                    && after_task_marker
                     && self.last_out.ends_with(' ')
                     && ancestors.iter().any(|ancestor| {
                         ancestor
