@@ -467,7 +467,9 @@ pub fn unescape_entities(input: &str) -> String {
     while let Some(pos) = rest.find('&') {
         out.push_str(&rest[..pos]);
         let tail = &rest[pos..];
-        let Some(end) = tail.find(';').filter(|&end| end <= 10) else {
+        // HTML 实体名最长可以到三十几个字符（`CounterClockwiseContourIntegral`），
+        // 这里的上限只是防跑飞，别设太小——`ZeroWidthSpace` 就有 14 个字符。
+        let Some(end) = tail.find(';').filter(|&end| end <= 40) else {
             out.push('&');
             rest = &tail[1..];
             continue;

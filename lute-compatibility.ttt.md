@@ -56,7 +56,7 @@ Vditor 内置的 `lute.min.js` 是 1.7.6，写法已经不同（例如表格对�
 | ir       | 2126   | 2197   | 0    |
 | sv       | 0      | 2197   | 0    |
 | format   | 0      | 2195   | 1    |
-| vditor2md | 0     | 1919   | 278  |
+| vditor2md | 0     | 1970   | 227  |
 
 **vditor（Md2VditorDOM）、ir（Md2VditorIRDOM）、sv（Md2VditorSVDOM）三个渲染器
 在 2197 条 Lute 测试语料上已经全部逐字节一致。** md2html 剩 3 条，卡在 chroma 词法器库。
@@ -163,7 +163,7 @@ Lute 的 html 包里有**两个**转义函数，名字很像：
 
 
 
-### vditor2md 进度：1919/2197
+### vditor2md 进度：1970/2197
 
 管线已通：HTML DOM → AST → FormatRenderer。已实现的标签：
 文本、div/p/h1-6/hr/br、ul/ol/li（含 ListData）、blockquote（含标记）、em/i、strong/b、del/s、code、任务列表 input、
@@ -220,6 +220,9 @@ rebec 里对应 `fixup_ast`。
 `mergeSameStrong`、`adjustTableCode`、`adjustMath`、`adjustNoscriptImg`、`adjustBlockInTable`。
 
 教训：改完之后没推动数字，就当没改对，别把它当成进展。
+**一个自己挖的坑**：实体解析里把名字长度上限设成了 10 个字符，
+`ZeroWidthSpace` 有 14 个字符，于是加进实体表也不生效。
+HTML 实体名最长能到三十几个字符，上限现在是 40，只当防跑飞用。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
