@@ -650,6 +650,22 @@ RenderJSON 补齐之后重跑：
 - 插入符的处理（`<wbr>` ↔ `‸`）是第一嫌疑：Go 在 Spin 入口替换一次、出口再替换一次，
   中间那次 md 往返里插入符可能被别的地方吞掉。
 - spinIr 差异最大（832），和已知的 `genASTByVditorIRDOM` 缺失一致。
+### SpinVditorDOM 的入口修对了（1758 → 1768），但 ZWSP 那组还没解决
+
+Go 的 `SpinVditorDOM`（`vditor_wysiwyg.go:35-43`）调的是**内部** `lute.vditorDOM2Md`，
+不经过公开的 `VditorDOM2Md`，所以入口**不删零宽空格**。我们原来走了公开版，
+DOM 里撑空元素的 ZWSP 被吃掉。改成直接调内部转换后 1758 → 1768。
+
+但最大的一组差异（266 条）还是同样形状：代码块里转义后的 HTML 中，
+Go 有 `contenteditable=&quot;false&quot;&gt;​&lt;/div&gt;`（`&gt;` 后有个 ZWSP），我们没有。
+
+已经排除的方向：
+- 不是入口 strip（修完了，只多 10 条）。
+- `gen_pre` 取 `code_tokens` 时是原样取的，没删 ZWSP。
+
+还没查清的是：这个 ZWSP 到底在 DOM→Md 这一步丢的，还是在 Md→DOM 这一步没被重新写出来。
+下一步应该拿 #52 那条，分别打印 Go 和我们的中间 markdown（不是在最终 DOM 上比），
+看到底哪一步开始不一样。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

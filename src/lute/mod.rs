@@ -281,7 +281,10 @@ impl Lute {
     /// 再渲染回 Vditor DOM，最后把内部插入符换回前端的形式。
     pub fn spin_vditor_dom(&self, dom: &str) -> String {
         let text = dom.replace(vditor::FRONT_END_CARET, &vditor::CARET.to_string());
-        let markdown = self.vditor_dom_to_md(&text);
+        // 注意用的是**内部**那个 vditorDOM2Md：Go 的 SpinVditorDOM 直接调
+        // `lute.vditorDOM2Md`，不经过公开的 `VditorDOM2Md`，所以**不删零宽空格**。
+        // 用公开版会把 DOM 里撑空元素的 ZWSP 吃掉，输出就短一截。
+        let markdown = vditor_dom::vditor_dom_to_md(&text, &self.render_options);
         let output = self.md2vditor_dom(&markdown);
         output.replace(vditor::CARET, vditor::FRONT_END_CARET)
     }
