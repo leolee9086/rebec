@@ -270,6 +270,69 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
             }
             builder.push(json!({"Type": "NodeHardBreak", "Data": ""}));
         }
+        "a" => {
+            let link_text = dom.text_content(id);
+            if link_text.is_empty() || link_text == "\u{200b}" {
+                return;
+            }
+            if data_type == "link-ref" {
+                // 引用式链接：直接拼成文本
+                let label = dom.attr(id, "data-link-label").unwrap_or("");
+                builder.push(json!({
+                    "Type": "NodeText",
+                    "Data": format!("[{link_text}][{label}]"),
+                }));
+                return;
+            }
+            let href = dom.attr(id, "href").unwrap_or("").to_string();
+            let title = dom.attr(id, "title").unwrap_or("").to_string();
+            let mut children: Vec<Value> = vec![json!({"Type": "NodeOpenBracket"})];
+            children.push(json!({"Type": "NodeLinkText", "Data": link_text}));
+            children.push(json!({"Type": "NodeCloseBracket"}));
+            children.push(json!({"Type": "NodeOpenParen"}));
+            children.push(json!({"Type": "NodeLinkDest", "Data": href}));
+            if !title.is_empty() {
+                children.push(json!({"Type": "NodeLinkSpace"}));
+                children.push(json!({"Type": "NodeLinkTitle", "Data": title}));
+            }
+            children.push(json!({"Type": "NodeCloseParen"}));
+            builder.push(json!({"Type": "NodeLink", "Children": children}));
+        }
+        "img" => {
+            let class = dom.attr(id, "class").unwrap_or("");
+            let alt = dom.attr(id, "alt").unwrap_or("").to_string();
+            if class == "emoji" {
+                // emoji 图片：这里先按别名输出，等 emoji 那条线一起补
+                builder.push(json!({"Type": "NodeText", "Data": format!(":{alt}:")}));
+                return;
+            }
+            if data_type == "link-ref" {
+                let label = dom.attr(id, "data-link-label").unwrap_or("");
+                builder.push(json!({
+                    "Type": "NodeText",
+                    "Data": format!("![{alt}][{label}]"),
+                }));
+                return;
+            }
+            let src = dom.attr(id, "src").unwrap_or("").to_string();
+            let title = dom.attr(id, "title").unwrap_or("").to_string();
+            let mut children: Vec<Value> = vec![
+                json!({"Type": "NodeBang"}),
+                json!({"Type": "NodeOpenBracket"}),
+            ];
+            if !alt.is_empty() {
+                children.push(json!({"Type": "NodeLinkText", "Data": alt}));
+            }
+            children.push(json!({"Type": "NodeCloseBracket"}));
+            children.push(json!({"Type": "NodeOpenParen"}));
+            children.push(json!({"Type": "NodeLinkDest", "Data": src}));
+            if !title.is_empty() {
+                children.push(json!({"Type": "NodeLinkSpace"}));
+                children.push(json!({"Type": "NodeLinkTitle", "Data": title}));
+            }
+            children.push(json!({"Type": "NodeCloseParen"}));
+            builder.push(json!({"Type": "NodeImage", "Children": children}));
+        }
         "input" => {
             // 只允许出现在任务列表里：input 的父必须是 p 或 li
             let Some(parent) = dom.parent(id) else {
