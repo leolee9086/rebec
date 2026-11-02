@@ -173,9 +173,13 @@ pub(super) fn write_i64(out: &mut String, value: i64) {
 /// 非 ASCII 原样输出，DEL(0x7F) 不转义。切分点都落在单字节 ASCII 上，不会切坏 UTF-8。
 pub(super) fn write_json_string(out: &mut String, value: &str) {
     /// 这个字节是否需要转义。非 ASCII（>=0x80）一律不需要，原样输出。
+    ///
+    /// `<` `>` `&` 也要转义：Go 的 encoding/json 默认开启 HTML 转义，
+    /// 会输出成 `\u003c` / `\u003e` / `\u0026`。不跟上的话，凡是带行内 HTML
+    /// 的用例 RenderJSON 都对不上。
     #[inline]
     fn needs_escape(b: u8) -> bool {
-        b < 0x20 || b == b'"' || b == b'\\'
+        b < 0x20 || b == b'"' || b == b'\\' || b == b'<' || b == b'>' || b == b'&'
     }
 
     let bytes = value.as_bytes();
@@ -195,6 +199,9 @@ pub(super) fn write_json_string(out: &mut String, value: &str) {
         let simple = match b {
             b'"' => Some("\\\""),
             b'\\' => Some("\\\\"),
+            b'<' => Some("\\u003c"),
+            b'>' => Some("\\u003e"),
+            b'&' => Some("\\u0026"),
             0x08 => Some("\\b"),
             0x09 => Some("\\t"),
             0x0a => Some("\\n"),

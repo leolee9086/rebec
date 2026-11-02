@@ -292,14 +292,16 @@ fn write_list_data(out: &mut String, data: &ListData) {
             first = false;
         };
     }
-    if data.tight {
-        sep!();
-        out.push_str("\"Tight\":true");
-    }
+    // 字段顺序要对齐 Go 的 ast.ListData 结构体：Typ、Tight、BulletChar、Start、
+    // Delimiter、Padding、MarkerOffset、Checked、Marker、Num
     if data.typ != 0 {
         sep!();
         out.push_str("\"Typ\":");
         write_i64(out, data.typ);
+    }
+    if data.tight {
+        sep!();
+        out.push_str("\"Tight\":true");
     }
     // 这三个字段各自独立、各自 omitempty：无序列表有 BulletChar，
     // 有序列表有 Start 与 Delimiter，无序任务列表两者都有。

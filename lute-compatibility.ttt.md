@@ -563,6 +563,30 @@ cd D:devdsh-session-sy	oolssycheckench; go build -o ..enchgo.exe .
 D:devdsh-session-sy	oolssycheckenchgo.exe <cases.json> 20
 cd D:devebec; .	argeteleaseexamplesench.exe <cases.json> 20
 ```
+### RenderJSON 逐字段对比：接上了，607 → 2092 / 2197
+
+做法：新增 `examples/json_cases.rs` 产出 `rebec-json-2197.json`，
+用 `compare_col.cjs go-default-2197.json rebec-json-2197.json json json 2` 比。
+
+三次修正，每次都是先说清「Go 到底按什么规则输出」再动手：
+
+1. **字段顺序**：Go 的 `JSONRenderer` 是 `json.Marshal(节点)` 之后把结尾的 `}` 去掉、
+   再拼上 `,"Children":[…]`。所以顺序是「结构体声明顺序」+「Children 永远在最后」。
+   我们的行内节点原来把 Children 写在 Data 前面，改了之后 607 → 723。
+2. **HTML 转义**：Go 的 encoding/json 默认开 HTML 转义，`<` `>` `&` 会写成
+   `<` / `>` / `&`。我们的 `write_json_string` 没做，凡是带行内 HTML
+   的用例全错。补上之后 723 → 2038。
+3. **ListData 字段顺序**：要对齐 `ast.ListData` 的声明顺序
+   （Typ、Tight、BulletChar、Start、Delimiter、Padding、MarkerOffset、Checked、Marker、Num），
+   我们原来 Typ 排在 Tight 后面。改完 2038 → 2092。
+
+**注意**：这一步能解释之前性能基准里 15% 的输出体积差——主要是转义和顺序导致的，
+不全是「少了字段」。
+
+剩下 105 条的主因：`renderNode` 里每个节点都会执行
+`node.Data = util.BytesToStr(node.Tokens)`，也就是**任何节点的 Data 都是它的 Tokens**。
+我们不少节点（比如 NodeTable）根本没保留 Tokens，所以输出里缺 Data。
+要对齐就得让解析阶段为所有节点保留 Tokens。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，

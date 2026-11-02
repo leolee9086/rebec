@@ -242,17 +242,8 @@ impl<'a> Parser<'a> {
         }
         out.push_str("{\"Type\":");
         write_json_string(out, node.node_type);
-        if !node.children.is_empty() {
-            out.push_str(",\"Children\":[");
-            for (i, child) in node.children.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                self.write_node_json(*child, out);
-            }
-            out.push(']');
-        }
-        // Data 和 Children 可以同时存在（Lute 是 json.Marshal，两者互不排斥）
+        // 字段顺序要和 Go 一致：Type、Data、其余属性，**Children 永远在最后**。
+        // Go 那边是 json.Marshal 结构体后再把 `"Children":[…]` 拼到末尾。
         if !node.data.is_empty() {
             out.push_str(",\"Data\":");
             write_json_string(out, &String::from_utf8_lossy(&node.data));
@@ -263,6 +254,16 @@ impl<'a> Parser<'a> {
             out.push(':');
             // 这几个属性值是解析期就定下来的小 JSON，直接借 serde 的紧凑输出
             let _ = write!(out, "{}", value);
+        }
+        if !node.children.is_empty() {
+            out.push_str(",\"Children\":[");
+            for (i, child) in node.children.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                self.write_node_json(*child, out);
+            }
+            out.push(']');
         }
         out.push('}');
     }
