@@ -281,6 +281,11 @@ impl Lute {
     }
 
     /// 对应 `SpinVditorIRDOM`。
+    ///
+    /// **注意：这里还没对**。Go 用的是 `vditorIRDOM2Md`（它走 `genASTByVditorIRDOM`），
+    /// 我们暂时拿所见即所得的 `vditor_dom_to_md` 顶上，于是 IR DOM 里那些
+    /// `vditor-ir__marker` 标记 span 会被重复算进去：`**莠**` 会变成 `****莠****`。
+    /// 要么把 `genASTByVditorIRDOM` 实现出来，要么这个方法就不能用。
     pub fn spin_vditor_ir_dom(&self, dom: &str) -> String {
         let text = dom.replace(vditor::FRONT_END_CARET, &vditor::CARET.to_string());
         let markdown = self.vditor_dom_to_md(&text);

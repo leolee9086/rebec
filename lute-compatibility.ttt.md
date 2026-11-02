@@ -390,7 +390,18 @@ Go 的 v2md 在 `lu` 和 `$` 之间有一个空行、我们没有；末尾那一
 | `VditorDOM2HTML` | `Md2HTML(VditorDOM2Md(x))` |
 
 对照工具：探针（Go）和 `examples/spin_dbg.rs`（rebec）各打一遍同样的输入。
-实测 `foo **bar** baz` 这类输入下 `SPIN`、`SPINSV`、`D2HTML`、`V2MD` 四项逐字节一致；
+实测 `SPIN`、`SPINSV`、`D2HTML`、`V2MD` 四项逐字节一致。
+
+**但 `SpinVditorIRDOM` 是错的**（这条我一开始判成“老问题”，其实是我接错了管道）：
+
+- Go 的 `SpinVditorIRDOM` 用的是 `vditorIRDOM2Md`，它内部走 `genASTByVditorIRDOM`；
+  我拿的是所见即所得的 `vditorDOM2Md`。
+- 后果：IR DOM 里 `<span class="vditor-ir__marker">**</span>` 这些标记 span 会被重复算一次，
+  `**莠**` 变成 `****莠****`。实测 `md2vditor_ir_dom("**莠**")` 本身是对的，
+  错在中间那一步转换：`vditor_dom_to_md(IRD)` 给出 `****莠****`。
+
+要修就得把 `genASTByVditorIRDOM`（vditor_ir.go 里那一大段）实现出来，是下一块大活。
+`spin_vditor_ir_dom` 上已经加了注释说明它现在不能用。
 `SPINIR` 有个差异（Go 是 `<strong data-newline="1">bar</strong>`，我们把整个 strong 又套了一层），
 但那属于 `Md2VditorIRDOM` 的老问题，跟 Spin 这层管道无关。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别

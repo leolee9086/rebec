@@ -11,6 +11,9 @@ fn main() {
     println!("V2MD : {:?}", engine.vditor_dom_to_md(&dom));
     println!("D2HTML: {:?}", engine.vditor_dom_to_html(&dom));
     println!("SPIN : {:?}", engine.spin_vditor_dom(&dom));
-    println!("SPINIR: {:?}", engine.spin_vditor_ir_dom(&engine.md2vditor_ir_dom(&markdown)));
+    let ir_dom = engine.md2vditor_ir_dom(&markdown);
+    println!("IRD  : {:?}", ir_dom);
+    println!("IRMD : {:?}", engine.vditor_dom_to_md(&ir_dom));
+    println!("SPINIR: {:?}", engine.spin_vditor_ir_dom(&ir_dom));
     println!("SPINSV: {:?}", engine.spin_vditor_sv_dom(&markdown));
 }
