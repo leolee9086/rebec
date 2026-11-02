@@ -129,6 +129,11 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 for child in dom.children(id).to_vec() {
                     gen_ast(dom, child, builder, options);
                 }
+            } else if data_type == "link-ref-defs-block" {
+                // 直接在当前位置挂一个 NodeText，不要套段落——
+                // 套了段落收尾会多写一个换行，渲染出来就是多一个空行
+                let text_content = dom.text_content(id);
+                builder.push(json!({"Type": "NodeText", "Data": text_content}));
             } else if data_type == "toc-block" {
                 builder.push(json!({"Type": "NodeToC", "Data": ""}));
             } else {
