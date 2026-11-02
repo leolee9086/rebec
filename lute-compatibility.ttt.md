@@ -223,6 +223,19 @@ rebec 里对应 `fixup_ast`。
 **一个自己挖的坑**：实体解析里把名字长度上限设成了 10 个字符，
 `ZeroWidthSpace` 有 14 个字符，于是加进实体表也不生效。
 HTML 实体名最长能到三十几个字符，上限现在是 40，只当防跑飞用。
+### vditor2md 还剩 111 条，最大一组是表格列宽偏窄（约 19 条）
+
+现象：`| `foo\|bar` |` 的分隔线，Lute 输出 11 个 `-`，我们只给 7 个。
+
+查过的：
+
+- Go 的列宽是 `ast.Node.TokenLen()`，实现是遍历子树累加 `lex.BytesShowLength(n.Tokens)`。
+- 11 = 2 个反引号 + 9 个字符的 `foo\|bar`。也就是说**表格里代码块的内容在 AST 里就是带反斜杠的**。
+- 这条 DOM→AST 的路上，内容是从 DOM 取的原文 `foo|bar`（7 字节），`\|` 是转义，
+  是 `adjustTableCode`（vditor_wysiwyg.go:427，56 行）在补的。
+
+所以这组的正解不是去改宽度计算，而是先把 `adjustTableCode` 做出来。
+我没有为了让它变窄去糊一个特判。
 ### md2html 剩下 3 条：卡在 chroma 的自动语言识别
 
 `#93`（mysql）、`#431`/`#886`（gdscript3）都是**没写语言**的代码块，
