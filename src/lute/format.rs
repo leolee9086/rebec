@@ -33,7 +33,9 @@ impl<'a> FormatRenderer<'a> {
         Self {
             options,
             stack: vec![String::new()],
-            last_out: String::new(),
+            // 初值是换行：Go 那边 LastOut 的初值让块级首节点的 Newline() 变成空操作，
+            // 不改的话每个引用块/列表项开头都会多一个空行（末尾裁空白只裁文档两端）。
+            last_out: "\n".to_string(),
             writer: Writer::new(),
             cell_max_width: std::collections::HashMap::new(),
         }
