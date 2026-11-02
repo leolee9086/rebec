@@ -344,7 +344,12 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
         }
         "a" => {
             let link_text = dom.text_content(id);
-            if link_text.is_empty() || link_text == "\u{200b}" {
+            // 链接文字为空直接丢掉；但 `[![foo](bar)](baz)` 这种「链接里套图片」的写法
+            // text_content 也是空的，子节点里却有图，所以要放行。
+            let has_img = dom.children(id).iter().any(|&child| {
+                dom.kind(child) == NodeKind::Element && dom.tag(child) == "img"
+            });
+            if link_text.is_empty() && !has_img {
                 return;
             }
             if data_type == "link-ref" {
@@ -356,6 +361,8 @@ fn gen_ast(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Render
                 }));
                 return;
             }
+            // 注意：链接文字为空也要继续走。`[![foo](bar)](baz)` 这种
+            // 「链接里套图片」的写法，text_content 是空的，但子节点里有图。
             let href = dom.attr(id, "href").unwrap_or("").to_string();
             let title = dom.attr(id, "title").unwrap_or("").to_string();
             // 先进 NodeLink 并写开括号，然后走孩子（文本会变成 NodeLinkText），
