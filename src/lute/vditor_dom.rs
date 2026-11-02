@@ -166,26 +166,67 @@ fn gen_ast(dom: &Dom, id: NodeId, builder: &mut AstBuilder, options: &RenderOpti
         "br" => {
             builder.push(json!({"Type": "NodeHardBreak", "Data": ""}));
         }
+        "blockquote" => {
+            let content = dom.text_content(id).trim().to_string();
+            if content.is_empty() || content == "&gt;" || content == "\u{2038}" {
+                return;
+            }
+            builder.enter(json!({
+                "Type": "NodeBlockquote",
+                "Children": [{"Type": "NodeBlockquoteMarker", "Data": ">"}],
+            }));
+            for child in dom.children(id).to_vec() {
+                gen_ast(dom, child, builder, options);
+            }
+            builder.leave();
+        }
         "ul" | "ol" => {
-            builder.enter(json!({"Type": "NodeList", "Children": []}));
+            if dom.children(id).is_empty() {
+                return;
+            }
+            let typ: u64 = if tag == "ol" { 1 } else { 0 };
+            let tight = dom.attr(id, "data-tight").unwrap_or("");
+            let is_tight = tight != "false";
+            builder.enter(json!({
+                "Type": "NodeList",
+                "ListData": {"Typ": typ, "Tight": is_tight},
+                "Children": [],
+            }));
             for child in dom.children(id).to_vec() {
                 gen_ast(dom, child, builder, options);
             }
             builder.leave();
         }
         "li" => {
-            builder.enter(json!({"Type": "NodeListItem", "Children": []}));
+            let marker = list_item_marker(dom, id);
+            let bullet = marker.as_bytes()[0];
+            let mut list_data = json!({
+                "Marker": base64_encode(marker.as_bytes()),
+                "BulletChar": bullet as u64,
+                "Typ": 0,
+            });
+            if bullet == 0 || bullet.is_ascii_digit() {
+                let num = marker
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_digit())
+                    .collect::<String>()
+                    .parse::<i64>()
+                    .unwrap_or(0);
+                list_data["Num"] = json!(num);
+                list_data["Delimiter"] = json!(marker.as_bytes()[marker.len() - 1] as u64);
+            }
+            builder.enter(json!({
+                "Type": "NodeListItem",
+                "ListData": list_data,
+                "Children": [],
+            }));
             for child in dom.children(id).to_vec() {
                 gen_ast(dom, child, builder, options);
             }
             builder.leave();
         }
-        "blockquote" => {
-            builder.enter(json!({"Type": "NodeBlockquote", "Children": []}));
-            for child in dom.children(id).to_vec() {
-                gen_ast(dom, child, builder, options);
-            }
-            builder.leave();
+        "pre" => {
+            gen_pre(dom, id, builder, options);
         }
         _ => {
             for child in dom.children(id).to_vec() {
@@ -193,4 +234,165 @@ fn gen_ast(dom: &Dom, id: NodeId, builder: &mut AstBuilder, options: &RenderOpti
             }
         }
     }
+}
+
+/// 对应 atom.Li 那段：算出列表项的标记符（有序是 "1."，无序是 "*"）。
+fn list_item_marker(dom: &Dom, id: NodeId) -> String {
+    let marker = dom.attr(id, "data-marker").unwrap_or("").to_string();
+    let parent = dom.parent(id);
+    let parent_is_ol = parent.is_some_and(|parent| dom.tag(parent) == "ol");
+    if marker.is_empty() {
+        if parent_is_ol {
+            let parent = parent.expect("刚判过一定有");
+            let first_marker = dom
+                .first_child(parent)
+                .and_then(|first| dom.attr(first, "data-marker"))
+                .unwrap_or("")
+                .to_string();
+            let mut value = dom.attr(parent, "start").unwrap_or("1").to_string();
+            if first_marker.is_empty() {
+                value.push('.');
+            } else {
+                value.push(first_marker.as_bytes()[first_marker.len() - 1] as char);
+            }
+            return value;
+        }
+        return parent
+            .and_then(|parent| dom.attr(parent, "data-marker"))
+            .filter(|value| !value.is_empty())
+            .unwrap_or("*")
+            .to_string();
+    }
+    if parent_is_ol {
+        let mut value = marker;
+        if value == "*" || value == "-" || value == "+" {
+            value = "1.".to_string();
+        }
+        // 子有序列表的第一项要从 1 开始
+        let previous_is_li = dom
+            .previous_sibling(id)
+            .is_some_and(|previous| dom.tag(previous) == "li");
+        let in_nested_list = parent
+            .and_then(|parent| dom.parent(parent))
+            .is_some_and(|grand| matches!(dom.tag(grand), "ol" | "ul"));
+        if value != "1." && value != "1)" && !previous_is_li && in_nested_list {
+            value = "1.".to_string();
+        }
+        let is_first_child = parent.and_then(|parent| dom.first_child(parent)) == Some(id);
+        let has_start = parent
+            .and_then(|parent| dom.attr(parent, "start"))
+            .is_some_and(|value| !value.is_empty());
+        if value != "1." && value != "1)" && is_first_child && !has_start {
+            value = "1.".to_string();
+        }
+        return value;
+    }
+    if marker != "*" && marker != "-" && marker != "+" {
+        return "*".to_string();
+    }
+    marker
+}
+
+/// 对应 atom.Pre 那段：代码块 / 数学块 / YAML 头。
+fn gen_pre(dom: &Dom, id: NodeId, builder: &mut AstBuilder, options: &RenderOptions) {
+    let Some(code) = dom.first_child(id) else {
+        return;
+    };
+    if dom.tag(code) != "code" {
+        return;
+    }
+    let parent = dom.parent(id);
+    let data_type = parent
+        .and_then(|parent| dom.attr(parent, "data-type"))
+        .unwrap_or("")
+        .to_string();
+    let code_tokens = dom
+        .first_child(code)
+        .map(|first| dom.nodes[first].data.clone())
+        .unwrap_or_default();
+    match data_type.as_str() {
+        "math-block" => {
+            builder.push(json!({
+                "Type": "NodeMathBlock",
+                "Children": [
+                    {"Type": "NodeMathBlockOpenMarker"},
+                    {"Type": "NodeMathBlockContent", "Data": code_tokens},
+                    {"Type": "NodeMathBlockCloseMarker"},
+                ],
+            }));
+        }
+        "yaml-front-matter" => {
+            builder.push(json!({
+                "Type": "NodeYamlFrontMatter",
+                "Children": [
+                    {"Type": "NodeYamlFrontMatterOpenMarker"},
+                    {"Type": "NodeYamlFrontMatterContent", "Data": code_tokens},
+                    {"Type": "NodeYamlFrontMatterCloseMarker"},
+                ],
+            }));
+        }
+        "html-block" => {
+            builder.push(json!({"Type": "NodeHTMLBlock", "Data": code_tokens}));
+        }
+        _ => {
+            let marker = parent
+                .and_then(|parent| dom.attr(parent, "data-marker"))
+                .filter(|value| !value.is_empty())
+                .unwrap_or("```")
+                .to_string();
+            let info = parent
+                .map(|parent| code_block_info(dom, parent))
+                .unwrap_or_default();
+            let _ = options;
+            builder.push(json!({
+                "Type": "NodeCodeBlock",
+                "IsFencedCodeBlock": true,
+                "Children": [
+                    {"Type": "NodeCodeBlockFenceOpenMarker", "Data": marker.clone()},
+                    {"Type": "NodeCodeBlockFenceInfoMarker", "CodeBlockInfo": info},
+                    {"Type": "NodeCodeBlockCode", "Data": code_tokens},
+                    {"Type": "NodeCodeBlockFenceCloseMarker", "Data": marker},
+                ],
+            }));
+        }
+    }
+}
+
+/// 代码块的语言信息：Vditor 把 `<code class="language-go">` 放在 pre 里。
+fn code_block_info(dom: &Dom, parent: NodeId) -> String {
+    let Some(pre) = dom.first_child(parent) else {
+        return String::new();
+    };
+    let Some(code) = dom.first_child(pre) else {
+        return String::new();
+    };
+    dom.attr(code, "class")
+        .and_then(|class| class.strip_prefix("language-"))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// 标准 base64 编码（AST 里的 []byte 字段在 JSON 里都是 base64）。
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let first = chunk[0] as u32;
+        let second = *chunk.get(1).unwrap_or(&0) as u32;
+        let third = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (first << 16) | (second << 8) | third;
+        out.push(TABLE[(triple >> 18) as usize & 0x3f] as char);
+        out.push(TABLE[(triple >> 12) as usize & 0x3f] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(triple >> 6) as usize & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[triple as usize & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
