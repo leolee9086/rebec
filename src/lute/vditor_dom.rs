@@ -66,6 +66,126 @@ impl AstBuilder {
         }
         self.stack.pop().expect("至少有个文档节点")
     }
+
+    /// 当前栈顶节点的类型（Go 的 tree.Context.Tip.Type）。
+    pub(super) fn tip_type(&self) -> &str {
+        self.stack
+            .last()
+            .and_then(|tip| tip.get("Type"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+
+    /// 当前栈顶节点的可变引用。
+    ///
+    /// 有几个分支要就地改“刚挂上去的那个孩子”（比如给行内元素补标记符），
+    /// 所以得能直接摸到它。
+    pub(super) fn tip_mut(&mut self) -> &mut Value {
+        self.stack.last_mut().expect("栈底永远在")
+    }
+
+    /// 当前栈顶最后一个孩子的文本（Go 的 tree.Context.Tip.LastChild.Text()）。
+    pub(super) fn tip_last_child_text(&self) -> String {
+        let Some(tip) = self.stack.last() else {
+            return String::new();
+        };
+        let Some(last) = tip
+            .get("Children")
+            .and_then(Value::as_array)
+            .and_then(|children| children.last())
+        else {
+            return String::new();
+        };
+        super::render_base::node_text(last)
+    }
+
+    /// 当前栈顶最后一个孩子是不是指定的节点类型。
+    pub(super) fn tip_last_child_type(&self) -> &str {
+        let Some(tip) = self.stack.last() else {
+            return "";
+        };
+        tip.get("Children")
+            .and_then(Value::as_array)
+            .and_then(|children| children.last())
+            .and_then(|child| child.get("Type"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+
+    /// 当前栈顶在父级里的前一个兄弟的节点类型（Go 的 tip.Previous.Type）。
+    ///
+    /// 行内代码那条路要用它判断「是不是紧挨着另一个同样的节点」。
+    /// 因为 enter 总是把节点挂在父级末尾，这里直接取倒数第二个。
+    pub(super) fn tip_previous_type(&self) -> String {
+        if self.stack.len() < 2 {
+            return String::new();
+        }
+        let parent = &self.stack[self.stack.len() - 2];
+        let Some(children) = parent.get("Children").and_then(Value::as_array) else {
+            return String::new();
+        };
+        if children.len() < 2 {
+            return String::new();
+        }
+        children[children.len() - 2]
+            .get("Type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// 弹出栈顶并从父级里删掉它（Go 的 tip.Unlink() 加 Tip = parent）。
+    pub(super) fn abandon_tip(&mut self) {
+        if self.stack.len() <= 1 {
+            return;
+        }
+        self.stack.pop();
+        let parent = self.stack.last_mut().expect("栈底永远在");
+        if let Some(children) = parent.get_mut("Children").and_then(Value::as_array_mut) {
+            // enter 总是把它挂在末尾，所以末尾就是它
+            children.pop();
+        }
+    }
+
+    /// 当前栈顶最后一个孩子的可变引用。
+    pub(super) fn tip_last_child_mut(&mut self) -> Option<&mut Value> {
+        self.stack
+            .last_mut()?
+            .get_mut("Children")?
+            .as_array_mut()?
+            .last_mut()
+    }
+
+    /// 当前栈顶的 Data（Go 的 Node.TokensStr()）。
+    pub(super) fn tip_tokens_str(&self) -> String {
+        self.stack
+            .last()
+            .and_then(|tip| tip.get("Data"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// 挂上 node，再挂上它的后续兄弟，最后进入 node 本身。
+    ///
+    /// 对应 Go 的：Tip.AppendChild(node) 之后 InsertAfter(...)、再 Tip = node。
+    /// 那些兄弟节点在 AST 里排在 node **后面**，但栈要压 node。
+    pub(super) fn push_with_following(&mut self, node: Value, following: Vec<Value>) {
+        let offset = following.len();
+        self.push(node);
+        for sibling in following {
+            self.push(sibling);
+        }
+        let taken = {
+            let tip = self.stack.last_mut().expect("栈底永远在");
+            let children = tip
+                .get_mut("Children")
+                .and_then(Value::as_array_mut)
+                .expect("tip 一定有孩子数组");
+            children.remove(children.len() - 1 - offset)
+        };
+        self.stack.push(taken);
+    }
 }
 
 /// 只做 DOM → AST，不渲染。调试用：把中间那棵树打出来看。

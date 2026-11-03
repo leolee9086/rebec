@@ -58,8 +58,15 @@ impl<'a> FormatRenderer<'a> {
     pub fn render(mut self, tree: &Value) -> String {
         self.walk(tree, &[], None, None);
         let mut out = self.stack.pop().unwrap_or_default();
-        // 对应 renderDocument 退出：裁掉首尾空白，再补一个换行
-        out = out.trim_matches([' ', '\t', '\n']).to_string();
+        // 对应 renderDocument 退出（format_renderer.go:1405-1417）：
+        // 保留段首空格时，左边**只裁换行**——不然 "&nbsp;&nbsp;foo" 那种
+        // 开头的两个空格会被吃掉。
+        if self.options.keep_paragraph_beginning_space {
+            out = out.trim_end_matches([' ', '\t', '\n']).to_string();
+            out = out.trim_start_matches('\n').to_string();
+        } else {
+            out = out.trim_matches([' ', '\t', '\n']).to_string();
+        }
         out.push('\n');
         out
     }
@@ -215,6 +222,18 @@ impl<'a> FormatRenderer<'a> {
                 }
                 Status::Continue
             }
+            "NodeTextMark" => {
+                self.render_text_mark(node, ancestors, previous, next);
+                Status::SkipChildren
+            }
+            "NodeKramdownBlockIAL" => {
+                self.enter_kramdown_block_ial(node, previous);
+                Status::SkipChildren
+            }
+            "NodeKramdownSpanIAL" => {
+                self.enter_kramdown_span_ial(node, ancestors, next);
+                Status::SkipChildren
+            }
             "NodeHeadingC8hMarker" => Status::Continue,
             "NodeHeadingID" => {
                 let tokens = String::from_utf8_lossy(&data_bytes(node)).into_owned();
@@ -274,6 +293,15 @@ impl<'a> FormatRenderer<'a> {
                     self.write_str("\\\n");
                 } else if super::render_base::parent_is(ancestors, "NodeTableCell") {
                     self.write_str("<br/>");
+                } else {
+                    self.write_str("\n");
+                }
+                Status::Continue
+            }
+            // br 标签：表格里写成 <br />，别处就是换行（对应 renderBr）
+            "NodeBr" => {
+                if super::render_base::parent_is(ancestors, "NodeTableCell") {
+                    self.write_str("<br />");
                 } else {
                     self.write_str("\n");
                 }
@@ -568,11 +596,14 @@ impl<'a> FormatRenderer<'a> {
                     .unwrap_or(width);
                 let padding = max.saturating_sub(width);
                 self.write_str("|");
-                self.write_str(" ");
-                match table_cell_align(node) {
-                    2 => self.write_str(&" ".repeat(padding / 2)),
-                    3 => self.write_str(&" ".repeat(padding)),
-                    _ => {}
+                // Protyle 模式不对齐：单元格就是竖线紧贴内容
+                if !self.options.protyle_wysiwyg {
+                    self.write_str(" ");
+                    match table_cell_align(node) {
+                        2 => self.write_str(&" ".repeat(padding / 2)),
+                        3 => self.write_str(&" ".repeat(padding)),
+                        _ => {}
+                    }
                 }
                 Status::Continue
             }
@@ -615,8 +646,11 @@ impl<'a> FormatRenderer<'a> {
                 self.write(&tokens);
                 self.newline();
                 if !is_last_node(node, ancestors) {
+                    // 这里问的是「外层那个代码块」有没有 IAL，不是标记符自己，
+                    // 所以祖先链要去掉最后一层（代码块自己不算自己的祖先）。
                     let block = ancestors.last().copied().unwrap_or(node);
-                    if self.without_kramdown_block_ial(block, ancestors) {
+                    let grand = &ancestors[..ancestors.len().saturating_sub(1)];
+                    if self.without_kramdown_block_ial(block, grand) {
                         self.write_str("\n");
                     }
                 }
@@ -661,6 +695,24 @@ impl<'a> FormatRenderer<'a> {
             }
             "NodeSupOpenMarker" | "NodeSupCloseMarker" => {
                 self.write_str("^");
+                Status::Continue
+            }
+            // 下划线和键盘元素在 Markdown 里没有标记符，直接写成 HTML 标签
+            // （对应 renderUnderlineOpenMarker / renderKbdOpenMarker 那几个）
+            "NodeUnderlineOpenMarker" => {
+                self.write_str("<u>");
+                Status::Continue
+            }
+            "NodeUnderlineCloseMarker" => {
+                self.write_str("</u>");
+                Status::Continue
+            }
+            "NodeKbdOpenMarker" => {
+                self.write_str("<kbd>");
+                Status::Continue
+            }
+            "NodeKbdCloseMarker" => {
+                self.write_str("</kbd>");
                 Status::Continue
             }
             "NodeSubOpenMarker" | "NodeSubCloseMarker" => {
@@ -775,12 +827,14 @@ impl<'a> FormatRenderer<'a> {
                     .copied()
                     .unwrap_or(width);
                 let padding = max.saturating_sub(width);
-                match table_cell_align(node) {
-                    2 => self.write_str(&" ".repeat(padding / 2)),
-                    3 => {}
-                    _ => self.write_str(&" ".repeat(padding)),
+                if !self.options.protyle_wysiwyg {
+                    match table_cell_align(node) {
+                        2 => self.write_str(&" ".repeat(padding / 2)),
+                        3 => {}
+                        _ => self.write_str(&" ".repeat(padding)),
+                    }
+                    self.write_str(" ");
                 }
-                self.write_str(" ");
                 Status::Continue
             }
             "NodeTableHead" => {
@@ -796,6 +850,11 @@ impl<'a> FormatRenderer<'a> {
                 }
                 Status::Continue
             }
+            "NodeKramdownBlockIAL" => {
+                self.exit_kramdown_block_ial(node, ancestors);
+                Status::Continue
+            }
+            "NodeKramdownSpanIAL" => Status::Continue,
             "NodeTaskListItemMarker" => {
                 self.write_str(" ");
                 Status::Continue
@@ -901,6 +960,300 @@ impl<'a> FormatRenderer<'a> {
                 }
             }
         }
+    }
+
+
+
+    /// 对应 FormatRenderer.renderKramdownBlockIAL（format_renderer.go:578-605）的进入部分。
+    ///
+    /// 列表项是个例外：它的 IAL 由 renderListItem 在进入时先写进去（见 enter 里
+    /// NodeListItem 分支），这里再写一遍就重复了。
+    fn enter_kramdown_block_ial(&mut self, node: &Value, previous: Option<&Value>) {
+        if !self.options.kramdown_block_ial {
+            return;
+        }
+        if let Some(previous) = previous {
+            if matches!(
+                previous.get("Type").and_then(Value::as_str),
+                Some("NodeListItem") | Some("NodeMindmapItem") | Some("NodeTabItem")
+            ) {
+                return;
+            }
+        }
+        self.newline();
+        let tokens = data_bytes(node);
+        // 文档级 IAL 前面要多空一行，否则会和上一个块黏在一起
+        if String::from_utf8_lossy(&tokens).contains("type=\"doc\"") {
+            self.write_str("\n");
+        }
+        self.write(&tokens);
+    }
+
+    /// 对应 renderKramdownBlockIAL 的退出部分。
+    fn exit_kramdown_block_ial(&mut self, node: &Value, ancestors: &[&Value]) {
+        if !self.options.kramdown_block_ial {
+            return;
+        }
+        // 列表项后面那个 IAL 由 renderListItem 在进入时写过了。Go 的 early return
+        // 在 enter 和 exit 两趟都会执行，所以这里也得同样跳过——
+        // 不跳的话列表项之间会多出一个空行。
+        if let Some(previous) = previous_sibling(node, ancestors) {
+            if matches!(
+                previous.get("Type").and_then(Value::as_str),
+                Some("NodeListItem") | Some("NodeMindmapItem") | Some("NodeTabItem")
+            ) {
+                return;
+            }
+        }
+        if let Some(parent) = ancestors.last() {
+            let parent_type = parent.get("Type").and_then(Value::as_str).unwrap_or("");
+            if matches!(
+                parent_type,
+                "NodeListItem" | "NodeMindmapItem" | "NodeList" | "NodeMindmap"
+            ) {
+                // 紧凑列表里不补换行
+                let tight = parent
+                    .get("ListData")
+                    .and_then(|data| data.get("Tight"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !tight {
+                    self.newline();
+                }
+                self.write_str("\n");
+                return;
+            }
+        }
+        self.newline();
+        self.write_str("\n");
+    }
+
+    /// 对应 FormatRenderer.renderKramdownSpanIAL（format_renderer.go:607-632）的进入部分。
+    fn enter_kramdown_span_ial(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+    ) {
+        if !self.options.kramdown_span_ial {
+            return;
+        }
+        // 表格单元格的 IAL 已经在单元格里写过了
+        if is_table_cell_ial_node(node, ancestors, previous) {
+            return;
+        }
+        let tokens = data_bytes(node);
+        self.write(&tokens);
+    }
+
+    /// 对应 FormatRenderer.renderTextMark（format_renderer.go:254-315）。
+    ///
+    /// 输出的就是 <span data-type="...">内容</span> —— Protyle 的行级样式在
+    /// Markdown 里根本不还原成 ** 和 *，因为 TextMark 的语义是「这段文本带这个样式」。
+    fn render_text_mark(
+        &mut self,
+        node: &Value,
+        ancestors: &[&Value],
+        previous: Option<&Value>,
+        next: Option<&Value>,
+    ) {
+        let data_type = node
+            .get("TextMarkType")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let text_content = node
+            .get("TextMarkTextContent")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        let wrap_space = text_mark_contains(&data_type, &["code", "inline-math", "kbd"]);
+        if wrap_space {
+            // 代码、公式、键盘这类前后是实体内容，只看邻居字符决定要不要补空格
+            if self.options.auto_space {
+                if let Some(previous) = previous {
+                    let text = previous_node_text(previous);
+                    if let Some(last) = text.trim_end_matches('\u{200b}').chars().last() {
+                        if last.is_alphanumeric() {
+                            self.write_str(" ");
+                        }
+                    }
+                }
+            }
+        } else {
+            self.text_auto_space(node, previous, next, true);
+        }
+
+        let attrs = self.text_mark_attrs(node, &data_type, ancestors);
+        self.write_tag("span", &attrs);
+
+        let mut text = text_content;
+        let in_cell = super::render_base::parent_is(ancestors, "NodeTableCell");
+        if in_cell {
+            text = text.replace("\\|", "|");
+            if data_type != "code" {
+                text = text.replace('|', "\\|");
+            } else {
+                text = text.replace('|', "&#124;");
+            }
+            text = text.replace('\n', "<br/>");
+            if data_type.contains("code") {
+                text = text.replace("<br/>", "");
+            }
+        }
+
+        if self.options.auto_space
+            && !text_mark_contains(
+                &data_type,
+                &["block-ref", "code", "inline-math", "kbd", "tag"],
+            )
+        {
+            // 优化排版也支持行内元素加粗、斜体（siyuan#6800）
+            text = self.space_text(&text);
+        }
+
+        self.write_str(&text);
+        self.write_str("</span>");
+
+        if wrap_space {
+            if self.options.auto_space {
+                if let Some(next) = next {
+                    let text = next_node_text(next);
+                    if let Some(first) = text.trim_start_matches('\u{200b}').chars().next() {
+                        if first.is_alphanumeric() {
+                            self.write_str(" ");
+                        }
+                    }
+                }
+            }
+        } else {
+            self.text_auto_space(node, previous, next, false);
+        }
+    }
+
+    /// 对应 FormatRenderer.renderTextMarkAttrs（format_renderer.go:317-366）。
+    fn text_mark_attrs(
+        &self,
+        node: &Value,
+        data_type: &str,
+        ancestors: &[&Value],
+    ) -> Vec<(String, String)> {
+        let mut attrs: Vec<(String, String)> = vec![("data-type".to_string(), data_type.to_string())];
+        if let Some(occlusion) = node
+            .get("TextMarkFlashcardOcclusionID")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            attrs.push(("data-occlusion-id".to_string(), occlusion.to_string()));
+        }
+
+        let in_cell = super::render_base::parent_is(ancestors, "NodeTableCell");
+        for typ in data_type.split(' ') {
+            match typ {
+                "block-ref" => {
+                    attrs.push((
+                        "data-subtype".to_string(),
+                        node.get("TextMarkBlockRefSubtype")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    ));
+                    attrs.push((
+                        "data-id".to_string(),
+                        node.get("TextMarkBlockRefID")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    ));
+                }
+                "a" => {
+                    let mut href = node
+                        .get("TextMarkAHref")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if in_cell {
+                        href = href.replace("\\|", "|").replace('|', "\\|");
+                    }
+                    attrs.push(("data-href".to_string(), href));
+                    let title = node
+                        .get("TextMarkATitle")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !title.is_empty() {
+                        let mut title = title.to_string();
+                        if in_cell {
+                            title = title.replace("\\|", "|").replace('|', "\\|");
+                        }
+                        attrs.push(("data-title".to_string(), title));
+                    }
+                }
+                "inline-math" => {
+                    attrs.push(("data-subtype".to_string(), "math".to_string()));
+                    let mut content = node
+                        .get("TextMarkInlineMathContent")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if in_cell {
+                        // 表格里公式带竖线的问题（siyuan#9227）
+                        content = content.replace('|', "&#124;").replace('\n', "<br/>");
+                    }
+                    attrs.push((
+                    "data-content".to_string(),
+                    String::from_utf8_lossy(&super::html::escape_html(content.as_bytes()))
+                        .to_string(),
+                ));
+                    attrs.push(("contenteditable".to_string(), "false".to_string()));
+                    attrs.push(("class".to_string(), "render-node".to_string()));
+                }
+                "file-annotation-ref" => {
+                    attrs.push((
+                        "data-id".to_string(),
+                        String::from_utf8_lossy(&super::html::escape_html(
+                            node.get("TextMarkFileAnnotationRefID")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .as_bytes(),
+                        ))
+                        .to_string(),
+                    ));
+                }
+                "inline-memo" => {
+                    attrs.push((
+                        "data-inline-memo-content".to_string(),
+                        node.get("TextMarkInlineMemoContent")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        attrs
+    }
+
+    /// 输出一个开标签。
+    fn write_tag(&mut self, name: &str, attrs: &[(String, String)]) {
+        let mut text = String::with_capacity(name.len() + 16);
+        text.push('<');
+        text.push_str(name);
+        for (key, value) in attrs {
+            text.push(' ');
+            text.push_str(key);
+            text.push_str("=\"");
+            text.push_str(value);
+            text.push('"');
+        }
+        text.push('>');
+        self.write_str(&text);
+    }
+
+    /// 对应 BaseRenderer.Space：中西文之间插空格。
+    fn space_text(&self, text: &str) -> String {
+        super::space::space0(text)
     }
 
     /// 对应 TextAutoSpacePrevious / TextAutoSpaceNext。
@@ -1092,7 +1445,10 @@ impl<'a> FormatRenderer<'a> {
                     if pad > 0 {
                         self.write_str(&"-".repeat(pad));
                     }
-                    self.write_str(" ");
+                    // Protyle 模式下分隔行不带尾随空格（对齐 Go 的 renderTableHead）
+                    if !self.options.protyle_wysiwyg {
+                        self.write_str(" ");
+                    }
                 }
                 1 => {
                     self.write_str("| :-");
@@ -1100,7 +1456,9 @@ impl<'a> FormatRenderer<'a> {
                     if pad > 0 {
                         self.write_str(&"-".repeat(pad));
                     }
-                    self.write_str(" ");
+                    if !self.options.protyle_wysiwyg {
+                        self.write_str(" ");
+                    }
                 }
                 2 => {
                     self.write_str("| :-");
@@ -1276,6 +1634,81 @@ impl<'a> FormatRenderer<'a> {
 }
 
 /// 对应 NormalizedTaskListItemMarker。
+
+
+/// 节点在父节点里的前一个兄弟（对应 node.Previous）。
+fn previous_sibling<'a>(node: &Value, ancestors: &[&'a Value]) -> Option<&'a Value> {
+    let parent = ancestors.last()?;
+    let children = parent.get("Children").and_then(Value::as_array)?;
+    let index = children.iter().position(|child| std::ptr::eq(child, node))?;
+    if index == 0 {
+        return None;
+    }
+    children.get(index - 1)
+}
+
+/// 从节点的 Properties 重建 IAL 文本（对应 parse.IAL2Tokens）。
+fn ial_tokens(node: &Value) -> String {
+    let mut out = String::from("{: ");
+    let attrs = super::render_base::properties_attrs(node);
+    for (index, (key, value)) in attrs.iter().enumerate() {
+        out.push_str(key);
+        out.push_str("=\"");
+        out.push_str(value);
+        out.push('"');
+        if index + 1 < attrs.len() {
+            out.push(' ');
+        }
+    }
+    out.push('}');
+    out
+}
+
+/// 对应 isTableCellIALNode（format_renderer.go:634-640）。
+///
+/// 表格单元格的 IAL 是单元格的第一个孩子，渲染单元格时已经写过一次，
+/// 这里要把重复的那份挡掉。
+fn is_table_cell_ial_node(
+    node: &Value,
+    ancestors: &[&Value],
+    previous: Option<&Value>,
+) -> bool {
+    if let Some(parent) = ancestors.last() {
+        if parent.get("Type").and_then(Value::as_str) == Some("NodeTableCell")
+            && !super::render_base::properties_attrs(parent).is_empty()
+        {
+            let is_first = parent
+                .get("Children")
+                .and_then(Value::as_array)
+                .and_then(|children| children.first())
+                .map(|first| std::ptr::eq(first, node))
+                .unwrap_or(false);
+            if is_first {
+                return true;
+            }
+        }
+    }
+    if let Some(previous) = previous {
+        if previous.get("Type").and_then(Value::as_str) == Some("NodeTableCell")
+            && !super::render_base::properties_attrs(previous).is_empty()
+            && data_bytes(node) == ial_tokens(previous).into_bytes()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// TextMarkType 是空格分隔的类型串，判断里面有没有其中任意一个。
+fn text_mark_contains(data_type: &str, targets: &[&str]) -> bool {
+    data_type.split(' ').any(|typ| targets.contains(&typ))
+}
+
+/// 下一个兄弟的文本，对应 Node.NextNodeText()。
+fn next_node_text(node: &Value) -> String {
+    super::render_base::node_text(node)
+}
+
 fn task_list_item_marker(node: &Value) -> char {
     let checked = node
         .get("TaskListItemChecked")
@@ -1357,11 +1790,18 @@ fn cell_key(node: &Value) -> usize {
 /// 零宽空格那种必须算 0——Go 用的是 lex.BytesShowLength（显示长度），
 /// 按字节宽度算会让每个零宽空格多出 2 格，表格列宽就会差 2。
 fn text_display_width(text: &str) -> usize {
-    text.chars()
-        .map(|ch| match ch {
-            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' => 0,
-            _ if ch.len_utf8() > 1 => 2,
-            _ => 1,
+    // 逐字节照搬 lex.BytesShowLength（lex/token.go:377-390）：
+    // 只数 UTF-8 首字节，小于 0x7f 算 1，其余算 2。零宽空格是多字节字符，
+    // 所以它算 **2** 格——这点和直觉相反，但是 Go 的真实行为。
+    text.bytes()
+        .map(|byte| {
+            if (byte & 0xc0) == 0x80 {
+                0
+            } else if byte < 0x7f {
+                1
+            } else {
+                2
+            }
         })
         .sum()
 }

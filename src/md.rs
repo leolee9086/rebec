@@ -8,12 +8,12 @@
 mod r#continue;
 mod finalize;
 mod html;
-mod inline;
+pub(crate) mod inline;
 mod ial;
 mod options;
 mod render;
 mod start;
-mod table;
+pub(crate) mod table;
 mod util;
 
 use serde_json::Value;

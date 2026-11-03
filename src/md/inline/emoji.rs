@@ -231,6 +231,6 @@ impl<'a> Parser<'a> {
 }
 
 /// 对应 `EmojiImgTokens`：图片型 Emoji 的 Data 就是这段 HTML。
-fn emoji_img_tokens(alias: &str, src: &str) -> Vec<u8> {
+pub(crate) fn emoji_img_tokens(alias: &str, src: &str) -> Vec<u8> {
     format!("<img alt=\"{alias}\" class=\"emoji\" src=\"{src}\" title=\"{alias}\" />").into_bytes()
 }

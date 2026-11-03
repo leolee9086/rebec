@@ -14,6 +14,7 @@ pub mod options;
 pub mod registered;
 pub mod render;
 pub mod render_base;
+pub mod block_dom;
 pub mod dom;
 pub mod format;
 pub mod space;
@@ -362,6 +363,26 @@ impl Lute {
         let markdown = self.vditor_dom_to_md_debug(dom);
         self.md2html(&markdown)
     }
+    /// 对应 `BlockDOM2Md`：思源的块级 DOM → kramdown Markdown。
+    ///
+    /// 注意它和 BlockDOM2HTML 走的不是同一个内部函数：这个公开入口会开 KeepEscaped
+    /// 并在最后删掉零宽空格，而 BlockDOM2HTML 用的是不带这两步的内部版。
+    pub fn block_dom_to_md(&self, dom: &str) -> String {
+        block_dom::block_dom_to_md(dom, &self.parse_options, &self.render_options)
+    }
+
+    /// 对应 `BlockDOM2HTML`：走的是内部那个 blockDOM2Md，不删零宽空格。
+    pub fn block_dom_to_html(&self, dom: &str) -> String {
+        let markdown =
+            block_dom::block_dom_to_md_inner(dom, &self.parse_options, &self.render_options);
+        self.md2html(&markdown)
+    }
+
+    /// 只做 BlockDOM → AST，不渲染。调试用。
+    pub fn block_dom_to_ast(&self, dom: &str) -> serde_json::Value {
+        block_dom::block_dom_to_tree(dom, &self.parse_options)
+    }
+
     /// 对应 `RenderJSON`：markdown → Lute 风格的 JSON AST。
     pub fn render_json(&self, markdown: &str) -> String {
         let mut source = markdown.to_string();

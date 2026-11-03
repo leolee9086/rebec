@@ -454,8 +454,10 @@ fn gen_ast_ir(dom: &mut Dom, id: NodeId, builder: &mut AstBuilder, options: &Ren
     }
 }
 
-/// 对应 `lute.trimLinkPath`：去掉链接地址里的转义。
-fn trim_link_path(path: &str) -> String {
+/// 对应 `lute.trimLinkPath`：去掉链接地址里的前缀与基准路径。
+///
+/// 链接前缀和基准路径默认为空，此时等价于裁掉首尾空白。
+pub(super) fn trim_link_path(path: &str) -> String {
     path.trim().to_string()
 }
 

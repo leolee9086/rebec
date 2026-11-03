@@ -105,6 +105,23 @@ impl Dom {
         self.nodes[id].children.first().copied()
     }
 
+    /// 子树里所有节点（含自己），先序遍历。
+    ///
+    /// Lute 里这些「遍历整棵子树做归一化」的地方都是直接递归，
+    /// 但 Rust 这边一边改一边递归会撞借用检查，所以先取一份下标清单再逐个改。
+    pub fn descendants(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            out.push(current);
+            // 逆序入栈，保证出栈顺序是正序
+            for &child in self.nodes[current].children.iter().rev() {
+                stack.push(child);
+            }
+        }
+        out
+    }
+
     /// 下一个兄弟节点。
     pub fn next_sibling(&self, id: NodeId) -> Option<NodeId> {
         let parent = self.nodes[id].parent?;
@@ -290,11 +307,15 @@ impl Dom {
                     out.push(' ');
                     out.push_str(key);
                     out.push_str("=\"");
-                    out.push_str(value);
+                    out.push_str(&escape_attr_value(value));
                     out.push('"');
                 }
-                out.push('>');
-                if !VOID_ELEMENTS.contains(&node.name.as_str()) {
+                if VOID_ELEMENTS.contains(&node.name.as_str()) {
+                    // Lute 的 html.Render 对空元素输出自闭合形式（html/render.go:172-178），
+                    // 脚注里的 <hr class="footnotes-defs-hr"/> 就是靠这个保住斜杠的。
+                    out.push_str("/>");
+                } else {
+                    out.push('>');
                     for &child in &node.children {
                         self.write_node(child, out);
                     }
@@ -305,6 +326,26 @@ impl Dom {
             }
         }
     }
+}
+
+/// 对应 Go html 包里 Render 对属性值的转义。
+///
+/// 注意它和 `escape_html_str` 不是一套：这里双引号写成 `&#34;`、单引号写成 `&#39;`，
+/// 而 `escape_html_str` 用的是 `&quot;`。Protyle 的 data-content 属性靠这个还原。
+fn escape_attr_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '\'' => out.push_str("&#39;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&#34;"),
+            '\r' => out.push_str("&#13;"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// 解析一段 HTML，返回 Arena 和文档节点下标。

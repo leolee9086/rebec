@@ -50,7 +50,7 @@ fn is_backslash_escape_punct(tokens: &[u8], pos: usize) -> bool {
 /// 对应 `lex.SplitWithoutBackslashEscape`：按分隔符切分，被转义的不算。
 ///
 /// 注意末尾的空片段不加入（和 Go 版一致），中间的空片段会保留。
-fn split_without_backslash_escape<'a>(tokens: &'a [u8], sep: u8) -> Vec<&'a [u8]> {
+pub(crate) fn split_without_backslash_escape<'a>(tokens: &'a [u8], sep: u8) -> Vec<&'a [u8]> {
     let mut ret = Vec::new();
     let mut start = 0usize;
     for i in 0..tokens.len() {
