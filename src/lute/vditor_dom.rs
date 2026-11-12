@@ -1454,6 +1454,28 @@ fn is_container_block(tag: &str) -> bool {
 /// Go 那边还有一条 `listItemEnter` 的分支（处理插入符位置），这里没做。
 fn adjust_list_item_in_p(dom: &mut Dom, id: NodeId) {
     if dom.kind(id) == NodeKind::Element && dom.tag(id) == "li" {
+        // li 换行时 id 会跟上一个是空的重复，重新生成一个
+        // （对应 vditor_wysiwyg.go:747-757）。注意没有 id 时两边都是空串，
+        // 也算「重复」——脚注定义块里那一排 li 就是靠这条拿到 id 的。
+        if let Some(prev) = dom.previous_sibling(id) {
+            if dom.attr(prev, "data-node-id") == dom.attr(id, "data-node-id") {
+                let new_id = super::node_id::new_node_id();
+                dom.set_attr(id, "data-node-id", &new_id);
+            }
+        }
+        // 松散 li 换行时，第一个孩子的 id 会和上一个 li 最后一个孩子撞
+        if let (Some(prev), Some(first)) = (dom.previous_sibling(id), dom.first_child(id)) {
+            let first_id = dom.attr(first, "data-node-id").unwrap_or("").to_string();
+            if !first_id.is_empty() {
+                if let Some(prev_last) = dom.children(prev).last().copied() {
+                    if dom.attr(prev_last, "data-node-id") == Some(first_id.as_str()) {
+                        let new_id = super::node_id::new_node_id();
+                        dom.set_attr(first, "data-node-id", &new_id);
+                    }
+                }
+            }
+        }
+
         let children = dom.children(id).to_vec();
         let mut run: Vec<NodeId> = Vec::new();
         for child in children {

@@ -17,7 +17,9 @@ pub mod render_base;
 pub mod block_dom;
 pub mod dom;
 pub mod format;
+pub mod protyle;
 pub mod space;
+pub mod transform;
 pub mod vditor;
 pub mod vditor_dom;
 pub mod vditor_ir;
@@ -363,6 +365,24 @@ impl Lute {
         let markdown = self.vditor_dom_to_md_debug(dom);
         self.md2html(&markdown)
     }
+    /// 对应 `Md2BlockDOM`：markdown → 思源的块级 DOM。
+    ///
+    /// Go 那边会把 ParseOptions.KeepEscaped 临时打开（protyle.go:190-194），
+    /// 解析完再跑两步树变换，然后交给 ProtyleRenderer。
+    pub fn md2block_dom(&self, markdown: &str) -> String {
+        let mut source = markdown.to_string();
+        if !source.ends_with('\n') {
+            source.push('\n');
+        }
+        let mut options = self.parse_options.clone();
+        options.keep_escaped = true;
+        let mut tree = md::parse_with(&source, &options);
+        // 对应 protyle.go:198-199 那两步树变换
+        transform::text_marks_to_inlines(&mut tree, &options);
+        transform::nested_inlines_to_flatted_spans(&mut tree);
+        protyle::ProtyleRenderer::new(&self.render_options).render(&tree)
+    }
+
     /// 对应 `BlockDOM2Md`：思源的块级 DOM → kramdown Markdown。
     ///
     /// 注意它和 BlockDOM2HTML 走的不是同一个内部函数：这个公开入口会开 KeepEscaped

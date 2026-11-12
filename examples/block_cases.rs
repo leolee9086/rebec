@@ -18,11 +18,15 @@ fn main() {
     let mut out: Vec<Value> = Vec::with_capacity(cases.len());
     for case in &cases {
         let dom = case.get("blockDOM").and_then(Value::as_str).unwrap_or("");
+        let markdown = case.get("markdown").and_then(Value::as_str).unwrap_or("");
         let example = case.get("example").and_then(Value::as_u64).unwrap_or(0);
         out.push(serde_json::json!({
             "example": example,
+            // 反向那两列吃的是基准里的 blockDOM
             "blockDOM2md": engine.block_dom_to_md(dom),
             "blockDOM2html": engine.block_dom_to_html(dom),
+            // 正向：markdown 自己渲染出 blockDOM
+            "blockDOM": engine.md2block_dom(markdown),
         }));
     }
     println!("{}", serde_json::to_string(&out).expect("序列化失败"));
