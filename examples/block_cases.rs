@@ -1,7 +1,7 @@
-// 读基准里的 blockDOM 列，跑 BlockDOM2Md / BlockDOM2HTML，输出 JSON 便于逐条比对。
+// 同一语料分别检查两个方向，输出 JSON 便于逐条比对。
 //
-// 输入是**基准里已有的 blockDOM**（那是 Go 的 Md2BlockDOM 产物），
-// 因为 rebec 的 Protyle 渲染器还没写，没法自己造输入。
+// 反向转换读取 Go 基准的 blockDOM，避免让正向渲染差异污染反向判据；
+// 正向 Md2BlockDOM 则直接读取原始 Markdown。Go panic 由比较器单列。
 //
 // 用法：block_cases.exe <基准.json>
 

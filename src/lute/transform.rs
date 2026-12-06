@@ -83,11 +83,17 @@ fn flatten_node(node: Value, tags: &mut Vec<String>, in_table: bool) -> Vec<Valu
         }
         let mark_type = merge_text_mark_types(&[tags.join(" ").as_str()], &[]);
         if node_type == "NodeInlineMathContent" {
+            let mut content = escape_html(&data_str(&node));
+            // 对照 transform.go:114-120：此入口用于编辑 DOM（isExportMd=false）。
+            // 只消费表格竖线的那一层转义，其余反斜杠与非表格公式保持不变。
+            if in_table {
+                content = content.replace("\\|", "|");
+            }
             return vec![json!({
                 "Type": "NodeTextMark",
                 "TextMarkType": mark_type,
                 "TextMarkTextContent": "",
-                "TextMarkInlineMathContent": escape_html(&data_str(&node)),
+                "TextMarkInlineMathContent": content,
                 "Children": [],
             })];
         }
@@ -190,20 +196,8 @@ fn data_str(node: &Value) -> String {
         .to_string()
 }
 
-/// 对应 html.EscapeHTML：只转义 & < > "。
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            other => out.push(other),
-        }
-    }
-    out
-}
+// 与其它渲染路径共用 Lute EscapeHTML，避免维护第二份实体转义规则。
+use super::html::escape_html_str as escape_html;
 
 /// 对应 mergeTextMarkTypes：去重合并，跳过空串和 text。
 fn merge_text_mark_types(groups: &[&str], extra: &[&str]) -> String {
@@ -312,4 +306,59 @@ fn text_mark_to_inline(mut node: Value, parse_options: &crate::md::Options) -> V
         out["Properties"] = props.clone();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inline_math(content: &str) -> Value {
+        json!({"Type": "NodeInlineMath", "Children": [
+            {"Type": "NodeInlineMathOpenMarker", "Data": "$"},
+            {"Type": "NodeInlineMathContent", "Data": content},
+            {"Type": "NodeInlineMathCloseMarker", "Data": "$"}
+        ]})
+    }
+
+    fn math_content(node: &Value) -> &str {
+        if node["Type"] == "NodeTextMark" && node.get("TextMarkInlineMathContent").is_some() {
+            return node["TextMarkInlineMathContent"].as_str().unwrap();
+        }
+        for child in children_of(node) {
+            let content = math_content(child);
+            if !content.is_empty() {
+                return content;
+            }
+        }
+        ""
+    }
+
+    #[test]
+    fn table_math_consumes_only_one_pipe_escape_layer() {
+        // Go 的 ReplaceAll("\\|", "|") 不是通用反转义：两层只去一层。
+        for (input, expected) in [
+            (r"a\|b", "a|b"),
+            (r"a\\|b", r"a\|b"),
+            (r"\alpha + |x|", r"\alpha + |x|"),
+            ("<&\"'\\|", "&lt;&amp;&quot;'|"),
+        ] {
+            let mut table = json!({"Type": "NodeTableCell", "Children": [
+                {"Type": "NodeStrong", "Children": [inline_math(input)]}
+            ]});
+            nested_inlines_to_flatted_spans(&mut table);
+            assert_eq!(math_content(&table), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn table_context_does_not_leak_to_following_paragraph() {
+        let input = r"a\|b";
+        let mut tree = json!({"Type": "NodeDocument", "Children": [
+            {"Type": "NodeTableCell", "Children": [inline_math(input)]},
+            {"Type": "NodeParagraph", "Children": [inline_math(input)]}
+        ]});
+        nested_inlines_to_flatted_spans(&mut tree);
+        assert_eq!(math_content(&tree["Children"][0]), "a|b");
+        assert_eq!(math_content(&tree["Children"][1]), input);
+    }
 }
