@@ -259,7 +259,11 @@ impl Parser {
     pub(super) fn paragraph_finalize(&mut self, block: usize) -> bool {
         let tokens = trim_whitespace(&self.nodes[block].tokens);
         self.nodes[block].tokens = tokens;
-        let defs = self.extract_link_ref_defs(block);
+        let defs = if self.options.link_ref {
+            self.extract_link_ref_defs(block)
+        } else {
+            Vec::new()
+        };
         if !defs.is_empty() {
             let remaining_blank = self.nodes[block]
                 .tokens

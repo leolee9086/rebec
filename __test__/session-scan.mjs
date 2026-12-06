@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const require = createRequire(import.meta.url)
-const rebec = require('../rebec.node')
+const rebec = require('..')
 
 let failures = 0
 function check(ok, label, detail) {

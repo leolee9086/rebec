@@ -117,7 +117,9 @@ impl Parser {
             info.push(rest[i]);
             i += 1;
         }
-        if ch == b'\x60' && info.contains(&b'\x60') {
+        if (ch == b'\x60' && info.contains(&b'\x60'))
+            || (self.options.protyle_wysiwyg && info.contains(&b'~'))
+        {
             return false;
         }
         self.close_unmatched_blocks();
@@ -314,7 +316,7 @@ impl Parser {
     }
 
     pub(super) fn indent_code_block_start(&mut self, _container: usize) -> bool {
-        if self.indent < 4 || self.blank {
+        if !self.options.indent_code_block || self.indent < 4 || self.blank {
             return false;
         }
         // 缩进代码块不能打断正在延续的段落（Lute: Tip.Type != NodeParagraph）

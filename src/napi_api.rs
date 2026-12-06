@@ -48,6 +48,50 @@ pub fn parse_markdown(markdown: String, config: Option<String>) -> napi::Result<
     serde_json::to_string(&tree).map_err(|error| napi::Error::from_reason(error.to_string()))
 }
 
+/// 用思源解析配置检查更新片段的结构，不改动原文。
+#[napi(object)]
+pub struct BlockFragmentShape {
+    pub root_blocks: u32,
+    pub wrapped_blocks: u32,
+    pub outer_type: Option<String>,
+}
+
+#[napi]
+pub fn inspect_block_fragment(data: String, data_type: String) -> napi::Result<BlockFragmentShape> {
+    let mut options = md::Options::siyuan();
+    let tree = match data_type.as_str() {
+        "markdown" => {
+            // 与内核 DataBlockDOM 一样识别思源的行内 HTML 标记。
+            options.html_tag2_text_mark = true;
+            md::parse_with(&data, &options)
+        }
+        "dom" => crate::lute::block_dom::block_dom_to_tree(&data, &options),
+        _ => return Err(napi::Error::from_reason("dataType 必须为 markdown 或 dom")),
+    };
+    let mut blocks = fragment_children(&tree);
+    let first = blocks.next();
+    let root_blocks = u32::from(first.is_some()) + blocks.count() as u32;
+    let mut shape = BlockFragmentShape { root_blocks, wrapped_blocks: 0, outer_type: None };
+    if let Some(block) = first.filter(|_| root_blocks == 1) {
+        let outer = block["Type"].as_str().unwrap_or_default();
+        shape.outer_type = Some(outer.to_owned());
+        if matches!(outer, "NodeList" | "NodeMindmap") {
+            shape.wrapped_blocks = fragment_children(block).count() as u32;
+        }
+    }
+    Ok(shape)
+}
+
+fn fragment_children(node: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+    node["Children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|child| child["Type"].as_str().is_some_and(|ty| {
+            ty != "NodeKramdownBlockIAL" && crate::lute::format::is_block_type(ty)
+        }))
+}
+
 /// 会话日志（多帧 zstd + JSONL）→ 会话 JSON 文本。
 #[napi]
 pub fn session_from_log(bytes: Buffer) -> napi::Result<String> {

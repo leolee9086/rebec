@@ -368,7 +368,7 @@ pub fn parse_html(input: &str) -> (Dom, NodeId) {
     let mut index = 0usize;
     let mut text_start = 0usize;
 
-    let mut flush_text = |dom: &mut Dom, stack: &[NodeId], from: usize, to: usize| {
+    let flush_text = |dom: &mut Dom, stack: &[NodeId], from: usize, to: usize| {
         if to <= from {
             return;
         }
@@ -394,16 +394,20 @@ pub fn parse_html(input: &str) -> (Dom, NodeId) {
             index += 1;
             continue;
         }
-        // 找到标签结束，先看看是不是标签
-        let Some(rel_close) = input[index..].find('>') else {
-            break;
+        // 属性和注释中的 > 不结束当前标签。
+        let rest = &input[index + 1..];
+        let end = if let Some(body) = rest.strip_prefix("!--") {
+            body.find("-->").map(|at| at + 5)
+        } else {
+            tag_end(rest.as_bytes())
         };
-        let close = index + rel_close;
+        let Some(end) = end else { break };
+        let close = index + 1 + end;
         let inner = &input[index + 1..close];
         if inner.starts_with('!') {
             flush_text(&mut dom, &stack, text_start, index);
             let body = inner.trim_start_matches('!');
-            let (kind, data) = if body.len() >= 7 && body[..7].eq_ignore_ascii_case("doctype") {
+            let (kind, data) = if body.as_bytes().get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"doctype")) {
                 (NodeKind::Doctype, body[7..].trim().to_string())
             } else {
                 let comment = body.trim_start_matches('-').trim_end_matches('-');
@@ -501,6 +505,19 @@ pub fn parse_html(input: &str) -> (Dom, NodeId) {
     }
     flush_text(&mut dom, &stack, text_start, bytes.len());
     (dom, root)
+}
+
+fn tag_end(bytes: &[u8]) -> Option<usize> {
+    let mut quote = None;
+    for (index, byte) in bytes.iter().copied().enumerate() {
+        match quote {
+            Some(mark) if byte == mark => quote = None,
+            None if matches!(byte, b'"' | b'\'') => quote = Some(byte),
+            None if byte == b'>' => return Some(index),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// 解析开始标签里的属性串。

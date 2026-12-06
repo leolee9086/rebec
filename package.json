@@ -1,11 +1,20 @@
 {
   "name": "@leolee9086/rebec",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Markdown 引擎 + DSH 会话日志解析（多帧 zstd + JSONL，支持分批续读）+ 思源 .sy 双向转换",
   "main": "index.cjs",
+  "types": "index.d.cts",
+  "exports": {
+    ".": { "types": "./index.d.cts", "default": "./index.cjs" },
+    "./cli": "./bin/rebec.cjs"
+  },
+  "bin": { "rebec": "bin/rebec.cjs" },
   "files": [
     "index.cjs",
-    "rebec.node",
+    "index.d.cts",
+    "platform.cjs",
+    "bin/rebec.cjs",
+    "native",
     "README.md",
     "LICENSE"
   ],
@@ -26,14 +35,5 @@
   ],
   "engines": {
     "node": ">=22.19.0"
-  },
-  "napi": {
-    "name": "rebec",
-    "triples": {
-      "defaults": false,
-      "additional": [
-        "x86_64-pc-windows-msvc"
-      ]
-    }
   }
 }

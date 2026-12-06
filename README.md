@@ -45,6 +45,10 @@ for (;;) {
 `parseMarkdown` / `parseMarkdownToJson` 把 markdown 解析成 Lute 风格的 AST，
 配置名支持 `commonmark` / `default` / `extended` / `siyuan`。
 
+`inspectBlockFragment(data, dataType)` 用思源配置检查 `markdown` 或 `dom` 片段。
+结果包含顶层内容块数 `rootBlocks`；恰好一块时返回 `outerType`；
+外层是列表或思维导图时，`wrappedBlocks` 记录它的直接内容块数。
+
 ## 思源 .sy
 
 `sessionToSy(sessionJson, spin, assetsDir)` 把会话装配成 `.sy` 文档，
@@ -52,8 +56,11 @@ for (;;) {
 
 ## 平台
 
-`rebec.node` 当前是 **win32-x64** 的预编译产物。其它平台需要按 `Cargo.toml` 自行
-`cargo build --release`，把产物改名为 `rebec.node` 放到包根目录。
+GitHub Release 的同一份 tarball 包含 Windows x64、Linux x64（glibc）和 macOS arm64 的原生扩展及命令行程序。
+Node 入口按当前进程的平台与架构选用产物。可用 `pnpm exec rebec parse "# Markdown"` 检查 CLI。
+
+从源码开发：先运行 `cargo build --locked --release`，再运行 `node scripts/stage-native.mjs`，
+最后用 `node --test tests/native.test.cjs` 检查本机产物。需要安装包时用 `pnpm pack`。
 
 ## 许可
 

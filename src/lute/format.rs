@@ -1731,7 +1731,7 @@ fn sibling_after<'a>(node: &Value, ancestors: &[&'a Value]) -> Option<&'a Value>
 }
 
 /// 对应 ast.Node.IsBlock()。
-fn is_block_type(node_type: &str) -> bool {
+pub(crate) fn is_block_type(node_type: &str) -> bool {
     matches!(
         node_type,
         "NodeDocument"

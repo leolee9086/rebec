@@ -6,6 +6,12 @@
 
 use super::inline::html::tag_attr;
 
+/// 块 IAL 必须独占一行；这里和列表项的段落属性共用属性值解析。
+pub(super) fn parse_standalone_block_ial(tokens: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    let body = tokens.strip_prefix(b"{:")?.strip_suffix(b"}\n")?;
+    parse_attrs(body)
+}
+
 /// 对应 `parseKramdownIALInListItem`：tokens 必须以 `{:` 开头，且至少解析出一个属性。
 pub(super) fn parse_block_ial(tokens: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
     if !tokens.starts_with(b"{:") {
@@ -13,11 +19,13 @@ pub(super) fn parse_block_ial(tokens: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> 
     }
     let body = &tokens[2..];
     let end = body.iter().position(|&b| b == b'}')?;
-    if end < 3 {
+    parse_attrs(&body[..end])
+}
+
+fn parse_attrs(mut rest: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
+    if rest.len() < 3 {
         return None;
     }
-    // 对应 tokens[:bytes.Index(tokens, "}")]：} 之后的内容一律丢弃
-    let mut rest = &body[..end];
     let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     loop {
         let (valid, remains, attr, name, value) = tag_attr(rest, 0);

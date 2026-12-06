@@ -269,6 +269,24 @@ impl Parser {
         // 逐行切片直接喂进去，不为每行做一次 Vec 分配：
         // 大文档动辄上万行，每行一次 malloc 会变成主导成本。
         for line in src.split_inclusive('\n') {
+            // 编辑态列表的行首插入符属于上一个段落，不占当前行的列表标记。
+            let line = if self.options.protyle_wysiwyg && line != "‸\n" {
+                match (line.strip_prefix('‸'), self.tip) {
+                    (Some(rest), Some(tip)) if self.nodes[tip].parent.is_some_and(|p| {
+                        self.nodes[p].node_type == "NodeListItem"
+                    }) => {
+                        let tokens = &mut self.nodes[tip].tokens;
+                        if tokens.last() == Some(&b'\n') {
+                            tokens.pop();
+                        }
+                        tokens.extend_from_slice("‸\n".as_bytes());
+                        rest
+                    }
+                    _ => line,
+                }
+            } else {
+                line
+            };
             self.incorporate_line(line.as_bytes());
         }
         while let Some(tip) = self.tip {
@@ -318,6 +336,9 @@ impl Parser {
 
         while !matched_leaf {
             self.find_next_nonspace();
+            if self.consume_block_ial(container) {
+                return;
+            }
             if !self.starts_block_hint() {
                 self.advance_next_nonspace();
                 break;
@@ -537,6 +558,51 @@ impl Parser {
             }
         }
         order
+    }
+
+    /// 单独的 IAL 行结束当前段落；连续 IAL 各自保留一个空段落。
+    fn consume_block_ial(&mut self, container: usize) -> bool {
+        if !self.options.kramdown_block_ial || self.indented {
+            return false;
+        }
+        // 紧跟在列表标记后的 IAL 是列表项自身的属性，由段落分支处理。
+        let kind = self.nodes[container].node_type;
+        if kind == "NodeListItem" && self.last_child(container).is_none() {
+            return false;
+        }
+        let Some(pairs) = ial::parse_standalone_block_ial(self.rest_of_line()) else {
+            return false;
+        };
+        self.close_unmatched_blocks();
+        if pairs.iter().any(|(key, value)| key == b"type" && value == b"doc") {
+            self.set_ial_attrs(0, &pairs);
+            return true;
+        }
+        // 上一个内容块承接本行属性；没有内容块或上个块已有 IAL 时补一个空段落。
+        let attached = if self.accepts_lines(container) || kind == "NodeList" {
+            Some(container)
+        } else {
+            self.last_child(container).filter(|&i| {
+                !matches!(self.nodes[i].node_type, "NodeKramdownBlockIAL" | "NodeBlockquoteMarker")
+            })
+        };
+        let target = attached.unwrap_or_else(|| {
+            let empty = self.new_node("NodeParagraph");
+            self.nodes[empty].close = true;
+            self.append_child(container, empty);
+            empty
+        });
+        self.set_ial_attrs(target, &pairs);
+        let parent = self.nodes[target].parent.unwrap_or(container);
+        if self.tip == Some(target) {
+            self.finalize(target);
+        }
+        let marker = self.new_node("NodeKramdownBlockIAL");
+        self.nodes[marker].close = true;
+        self.nodes[marker].tokens = self.rest_of_line().to_vec();
+        self.append_child(parent, marker);
+        self.tip = Some(parent);
+        true
     }
 
     /// 对应 walkParseInline 里对段落 IAL 的处理：以 `{: ` 开头的段落会把属性

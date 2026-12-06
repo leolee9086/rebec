@@ -303,6 +303,12 @@ impl Parser {
         let Some(html_type) = parse_html_block_type(&tokens, in_paragraph) else {
             return false;
         };
+        // Protyle 的普通 HTML 块只接受 div；其它标签由行内解析处理。
+        if self.options.protyle_wysiwyg
+            && (!tokens.starts_with(b"<div") || contains_sequence(&tokens, b"<span "))
+        {
+            return false;
+        }
         self.close_unmatched_blocks();
         let block = self.add_child("NodeHTMLBlock");
         self.nodes[block].attrs.push(("HtmlBlockType", json!(html_type)));

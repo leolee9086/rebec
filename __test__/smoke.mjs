@@ -1,7 +1,7 @@
 // napi 冒烟测试：确认 .node 能被 Node 加载，五个导出都在。
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const rebec = require('../rebec.node');
+const rebec = require('..');
 
 console.log('version      =', rebec.version());
 console.log('导出清单     =', Object.keys(rebec).sort().join(', '));

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
-const rebec = require('../rebec.node');
+const rebec = require('..');
 
 const home = process.env.USERPROFILE;
 const log = join(home, '.dsh', 'sessions', '--D-dev--', '0043c6b8-784b-48e5-96ec-e3a785df8f11', 'session.jsonl.zstd');
