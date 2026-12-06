@@ -4,9 +4,17 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   native:
@@ -20,6 +28,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
@@ -43,6 +53,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -56,7 +68,7 @@ jobs:
       - name: Assemble and verify the tag
         shell: bash
         run: |
-          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          test "v$(node -p 'require("./package.json").version')" = "$RELEASE_TAG"
           mv native/native-win32-x64 native/win32-x64
           mv native/native-linux-x64 native/linux-x64
           mv native/native-darwin-arm64 native/darwin-arm64
@@ -67,10 +79,10 @@ jobs:
           printf '{"private":true}\n' > "$smoke/package.json"
           cd "$smoke"
           pnpm add "$RUNNER_TEMP"/leolee9086-rebec-*.tgz
-          node -e 'const r = require("@leolee9086/rebec"); if (`v${r.version()}` !== process.env.GITHUB_REF_NAME) process.exit(1)'
+          node -e 'const r = require("@leolee9086/rebec"); if (`v${r.version()}` !== process.env.RELEASE_TAG) process.exit(1)'
           pnpm exec rebec parse "# Smoke"
       - name: Publish the tarball
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/leolee9086-rebec-*.tgz --verify-tag --generate-notes
+        run: gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/leolee9086-rebec-*.tgz --verify-tag --generate-notes
