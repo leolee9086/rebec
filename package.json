@@ -1,6 +1,6 @@
 {
   "name": "@leolee9086/rebec",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Markdown 引擎 + DSH 会话日志解析（多帧 zstd + JSONL，支持分批续读）+ 思源 .sy 双向转换",
   "main": "index.cjs",
   "types": "index.d.cts",

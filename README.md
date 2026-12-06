@@ -2,7 +2,7 @@
 
 Markdown 引擎 + DSH 会话日志解析 + 思源 `.sy` 双向转换。
 
-一个 crate 出三种产物：rlib 给 Rust 依赖、bin 给命令行、cdylib（`rebec.node`）给 Node。
+工作区提供 Rust 库、命令行和单独构建的 Node 原生扩展（`rebec.node`）。
 
 ## 会话日志解析
 
@@ -59,7 +59,7 @@ for (;;) {
 GitHub Release 的同一份 tarball 包含 Windows x64、Linux x64（glibc）和 macOS arm64 的原生扩展及命令行程序。
 Node 入口按当前进程的平台与架构选用产物。可用 `pnpm exec rebec parse "# Markdown"` 检查 CLI。
 
-从源码开发：先运行 `cargo build --locked --release`，再运行 `node scripts/stage-native.mjs`，
+从源码开发：先运行 `cargo build --workspace --locked --release`，再运行 `node scripts/stage-native.mjs`，
 最后用 `node --test tests/native.test.cjs` 检查本机产物。需要安装包时用 `pnpm pack`。
 
 ## 许可

@@ -5,9 +5,8 @@
 //!   - [`md`]：把 markdown 解析成 Lute 风格的 AST（四套判据全过）
 //!   - [`model`]：思源块 id 派生
 //!   - [`render`]：把会话装配成 `.sy`（clean / spin 两种配置），以及反向还原
-//!   - `napi_api`：上面这些能力的 Node 绑定（cdylib 那一侧的入口）
 //!
-//! 一个 crate 出三种产物：rlib 给 Rust 依赖、bin 给命令行、cdylib 给 Node。
+//! 命令行使用这个库；Node 绑定在工作区的 `rebec-node`。
 //!
 //! 判据只认外部实现：Lute 的 RenderJSON、思源自己的解析器、DSH 的会话格式。
 //! Markdown 层对标 Lute，但 rebec 不限于 Lute 实现过的功能——session 解析和
@@ -16,6 +15,5 @@
 pub mod lute;
 pub mod md;
 pub mod model;
-mod napi_api;
 pub mod render;
 pub mod session;

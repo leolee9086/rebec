@@ -4,9 +4,9 @@ const { join } = require('node:path');
 
 const id = process.platform + '-' + process.arch;
 const builds = {
-    'win32-x64': { library: 'rebec.dll', executable: 'rebec.exe' },
-    'linux-x64': { library: 'librebec.so', executable: 'rebec' },
-    'darwin-arm64': { library: 'librebec.dylib', executable: 'rebec' },
+    'win32-x64': { library: 'rebec_node.dll', executable: 'rebec.exe' },
+    'linux-x64': { library: 'librebec_node.so', executable: 'rebec' },
+    'darwin-arm64': { library: 'librebec_node.dylib', executable: 'rebec' },
 };
 
 function platformBuild() {

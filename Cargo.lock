@@ -345,15 +345,23 @@ dependencies = [
 
 [[package]]
 name = "rebec"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "html-escape",
+ "ruzstd",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rebec-node"
+version = "0.1.2"
+dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
- "ruzstd",
- "serde",
+ "rebec",
  "serde_json",
 ]
 

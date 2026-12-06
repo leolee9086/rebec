@@ -17,6 +17,7 @@ pub mod render_base;
 pub mod block_dom;
 pub mod dom;
 pub mod format;
+pub mod fragment;
 pub mod protyle;
 pub mod space;
 pub mod transform;
