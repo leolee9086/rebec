@@ -6,6 +6,7 @@ use super::stamp::{assign_ids, stamp_model};
 use super::{base64, Profile, EVENT_ATTR, INDEX_ATTR, MODEL_ATTR};
 use crate::md;
 use crate::model::IdGen;
+use crate::session::Record;
 
 /// 事件类型 -> (callout 类型, 标题, 图标)。
 fn role_style(event_type: &str) -> Option<(&'static str, &'static str, &'static str)> {
@@ -22,7 +23,7 @@ fn role_style(event_type: &str) -> Option<(&'static str, &'static str, &'static 
 
 /// 一条消息 -> 一个 callout。
 pub(super) fn message_callout(
-    event: &Value,
+    event: &Record,
     index: usize,
     ids: &mut IdGen,
     profile: Profile,
@@ -52,7 +53,7 @@ pub(super) fn message_callout(
             // 图片子调用同样是事件：不带它，这份 spin 文档就还原不回去
             properties.insert(
                 EVENT_ATTR.into(),
-                json!(base64(event.to_string().as_bytes())),
+                json!(base64(&serde_json::to_vec(event).expect("会话事件已验证"))),
             );
         }
         return Some(json!({
@@ -152,7 +153,7 @@ pub(super) fn message_callout(
         // 原始事件挂在属性上：结构不变、顺序不变，还原时直接读它
         properties.insert(
             EVENT_ATTR.into(),
-            json!(base64(event.to_string().as_bytes())),
+            json!(base64(&serde_json::to_vec(event).expect("会话事件已验证"))),
         );
     }
 

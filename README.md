@@ -7,13 +7,17 @@ Markdown 引擎 + DSH 会话日志解析 + 思源 `.sy` 双向转换。
 ## 会话日志解析
 
 DSH 把会话写成多帧 zstd 首尾相接的容器，每帧解压后是若干 JSONL 行：
-第一行是会话头，其余每行一个事件。两个入口：
+第一行是会话头，其余每行一个事件。三个入口：
 
 | 导出 | 用途 |
 |---|---|
 | `sessionFromLog(bytes)` | 整份读进内存，适合小会话/一次性转换 |
 | `sessionFromJsonl(text)` | 同上，输入是未压缩的 JSONL |
 | `sessionScanLog(path, fromOffset, limit)` | 从字节偏移续读一批事件，内存与会话总长度无关 |
+
+JavaScript 按 UTF-16 截断工具输出时，可能留下孤立的 `\uD83D` 等代理项。
+Rebec 在会话 JSON 和 Spin 还原中保留原始转义；只有正文将孤立项显示为可读的
+`\uD83D` 字样。完整字符、字面量反斜杠照常解析，非法转义和残缺 JSON 依然报错。
 
 `sessionScanLog` 返回 JSON 文本：
 

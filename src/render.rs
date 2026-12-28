@@ -17,7 +17,7 @@ use blocks::message_callout;
 use stamp::{stamp, Signature};
 
 use crate::model::IdGen;
-use crate::session::Session;
+use crate::session::{Record, Session};
 
 /// 输出配置。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,7 +47,8 @@ pub const HEADER_ATTR: &str = "custom-dsh-header";
 pub fn document(session: &Session, profile: Profile, assets: Option<&std::path::Path>) -> Value {
     let mut ids = IdGen::new(session.created_at());
     let mut children: Vec<Value> = Vec::new();
-    let mut pending: Vec<Value> = Vec::new();
+    // 保留对原记录的引用；先放进 json! 会提前转为 Unicode 标量而丢失孤立代理项。
+    let mut pending: Vec<(usize, &Record)> = Vec::new();
     let mut last_callout: Option<usize> = None;
 
     for (index, event) in session.events.iter().enumerate() {
@@ -63,7 +64,7 @@ pub fn document(session: &Session, profile: Profile, assets: Option<&std::path::
             }
             None => {
                 if profile == Profile::Spin {
-                    pending.push(json!([index, event]));
+                    pending.push((index, event));
                 }
             }
         }
@@ -112,7 +113,7 @@ pub fn document(session: &Session, profile: Profile, assets: Option<&std::path::
 }
 
 /// 把事件数组写进节点的 IAL（base64 的 JSON）。
-fn set_events(node: &mut Value, key: &str, events: &[Value]) {
+fn set_events(node: &mut Value, key: &str, events: &[(usize, &Record)]) {
     if let Value::Object(record) = node {
         let mut properties = record
             .get("Properties")
@@ -159,8 +160,8 @@ fn title_of(session: &Session) -> String {
 /// 从 spin 文档还原事件序列（按原始顺序）。
 ///
 /// 消息事件在各自 callout 的属性里，其余事件在文档属性里；两者按序号合并排序。
-pub fn restore(document: &Value) -> Result<(Value, Vec<Value>), String> {
-    let mut events: Vec<Value> = Vec::new();
+pub fn restore(document: &Value) -> Result<(Record, Vec<Record>), String> {
+    let mut events = Vec::new();
     let header = document
         .get("Properties")
         .and_then(Value::as_object)
@@ -168,7 +169,7 @@ pub fn restore(document: &Value) -> Result<(Value, Vec<Value>), String> {
         .and_then(Value::as_str)
         .ok_or("文档属性里没有会话头（这份文档不是 spin 版）")?;
     let header_bytes = base64_decode(header)?;
-    let header: Value = serde_json::from_slice(&header_bytes).map_err(|error| error.to_string())?;
+    let header: Record = serde_json::from_slice(&header_bytes).map_err(|error| error.to_string())?;
 
     // 整段会话没有消息时，事件才落在文档上
     if let Some(properties) = document.get("Properties").and_then(Value::as_object) {
@@ -194,7 +195,7 @@ pub fn restore(document: &Value) -> Result<(Value, Vec<Value>), String> {
                 .and_then(Value::as_str)
                 .ok_or("callout 上找不到事件属性（这份文档不是 spin 版）")?;
             let bytes = base64_decode(encoded)?;
-            let event: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            let event: Record = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
             events.push(event);
             if let Some(encoded) = properties.get(AFTER_ATTR).and_then(Value::as_str) {
                 events.extend(decode_events(encoded)?);
@@ -205,15 +206,10 @@ pub fn restore(document: &Value) -> Result<(Value, Vec<Value>), String> {
 }
 
 /// 解出 [序号, 事件] 数组里的事件本体。
-fn decode_events(encoded: &str) -> Result<Vec<Value>, String> {
+fn decode_events(encoded: &str) -> Result<Vec<Record>, String> {
     let bytes = base64_decode(encoded)?;
-    let list: Vec<Value> = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let mut events = Vec::new();
-    for item in list {
-        let event = item.get(1).cloned().ok_or("属性里的条目缺少事件")?;
-        events.push(event);
-    }
-    Ok(events)
+    let list: Vec<(usize, Record)> = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    Ok(list.into_iter().map(|(_, event)| event).collect())
 }
 
 /// 标准 base64 解码。

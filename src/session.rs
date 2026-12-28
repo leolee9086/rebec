@@ -12,6 +12,9 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
+mod record;
+pub use record::Record;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// zstd 帧魔数 0xFD2FB528 的小端字节序。
@@ -21,9 +24,10 @@ const FRAME_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 const READ_CHUNK: usize = 1 << 20;
 
 /// 一份会话：头 + 按序事件，全部保留原始 JSON。
+#[derive(Serialize, Deserialize)]
 pub struct Session {
-    pub header: Value,
-    pub events: Vec<Value>,
+    pub header: Record,
+    pub events: Vec<Record>,
 }
 
 impl Session {
@@ -143,11 +147,13 @@ fn decompress_frame(frame: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// 一次扫描窗口的结果。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanWindow {
     /// 会话头；只有从 0 开始扫时才拿得到。
-    pub header: Option<Value>,
+    pub header: Option<Record>,
     /// 本窗口解析出的事件（原始 JSON，未加工）。
-    pub events: Vec<Value>,
+    pub events: Vec<Record>,
     /// 下次续读的字节偏移：最后一个完整帧的末尾。
     pub next_offset: u64,
     /// 本窗口是否已经扫到文件尾（或只剩不完整的 append）。
@@ -162,8 +168,8 @@ pub struct ScanWindow {
 fn consume_plaintext(
     plain: Vec<u8>,
     line_buffer: &mut Vec<u8>,
-    header: &mut Option<Value>,
-    events: &mut Vec<Value>,
+    header: &mut Option<Record>,
+    events: &mut Vec<Record>,
     first_line_is_header: bool,
 ) -> Result<(), String> {
     let chunk: Vec<u8> = if line_buffer.is_empty() {
@@ -180,7 +186,7 @@ fn consume_plaintext(
         if line.is_empty() {
             continue;
         }
-        let value: Value = serde_json::from_slice(line)
+        let value = Record::parse(line)
             .map_err(|error| format!("事件行不是合法 JSON: {error}"))?;
         if header.is_none() && first_line_is_header {
             *header = Some(value);
@@ -215,8 +221,8 @@ pub fn scan(path: &str, from_offset: u64, limit: usize) -> Result<ScanWindow, St
     let mut cursor: usize = 0;
     let mut base: u64 = from_offset;
     let mut eof = false;
-    let mut header: Option<Value> = None;
-    let mut events: Vec<Value> = Vec::new();
+    let mut header = None;
+    let mut events = Vec::new();
     let mut line_buffer: Vec<u8> = Vec::new();
 
     loop {
@@ -244,17 +250,19 @@ pub fn scan(path: &str, from_offset: u64, limit: usize) -> Result<ScanWindow, St
                 &mut line_buffer,
                 &mut header,
                 &mut events,
-                from_offset == 0 && base == 0 && cursor == 0,
+                from_offset == 0,
             )?;
             cursor = abs_end;
-            if events.len() >= limit {
+            // 若同一帧末尾留着半条记录，不能把续读游标移过它。
+            if events.len() >= limit && line_buffer.is_empty() {
                 let next = base + cursor as u64;
                 return Ok(ScanWindow {
                     header,
                     events,
                     next_offset: next,
                     done: next >= total && torn_at.is_none(),
-                    torn: torn_at.is_some(),
+                    // 本窗在完整帧上收口。缓冲区末尾不是文件末尾，残帧只在 EOF 判定。
+                    torn: false,
                 });
             }
         }
@@ -280,13 +288,13 @@ pub fn scan(path: &str, from_offset: u64, limit: usize) -> Result<ScanWindow, St
 
 /// 逐行解析 JSONL：第一行是头，其余是事件。
 pub fn parse(text: &str) -> Result<Session, String> {
-    let mut header: Option<Value> = None;
+    let mut header = None;
     let mut events = Vec::new();
     for (number, line) in text.split('\n').enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        let value: Value = serde_json::from_str(line)
+        let value = Record::parse(line.as_bytes())
             .map_err(|error| format!("第 {} 行不是 JSON: {error}", number + 1))?;
         if header.is_none() {
             header = Some(value);
@@ -295,4 +303,50 @@ pub fn parse(text: &str) -> Result<Session, String> {
         }
     }
     Ok(Session { header: header.ok_or("会话文件为空")?, events })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{consume_plaintext, parse};
+
+    #[test]
+    fn split_utf16_escape_keeps_the_record() {
+        let mut rest = Vec::new();
+        let mut header = None;
+        let mut events = Vec::new();
+        let chunks: &[&[u8]] = &[
+            br#"{"id":"s","note":"\ud"#,
+            br#"800"}
+{"text":"a\ud83"#,
+            br#"d\nend"}
+"#,
+        ];
+        for chunk in chunks {
+            consume_plaintext(chunk.to_vec(), &mut rest, &mut header, &mut events, true).unwrap();
+        }
+        assert!(rest.is_empty());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["text"], "a\\ud83d\nend");
+        assert_eq!(serde_json::to_string(&events[0]).unwrap(), r#"{"text":"a\ud83d\nend"}"#);
+        assert_eq!(header.unwrap()["note"], r"\ud800");
+    }
+
+    #[test]
+    fn literal_slashes_pairs_and_lone_units_are_distinct() {
+        let line = r#"["\uD83D\uDE00","\\ud83d","\uD800\uD83D\uDE00","\uDC00\u0041","\uD800\\n","\uD800\n","\uD800\uD800"]"#;
+        let session = parse(&format!("{{}}\n{line}")).unwrap();
+        let event = &session.events[0];
+        assert_eq!(**event, serde_json::json!([
+            "😀", r"\ud83d", r"\uD800😀", r"\uDC00A", r"\uD800\n", "\\uD800\n", r"\uD800\uD800"
+        ]));
+        assert_eq!(serde_json::to_string(event).unwrap(), line);
+    }
+
+    #[test]
+    fn rejects_broken_json_even_after_a_surrogate() {
+        for line in [r#""\uD83""#, r#""\uD83D\uZZZZ""#, r#""\ud800\x""#, r#"{"k":"\ud800""#] {
+            let err = parse(&format!("{{}}\n{line}")).err().unwrap();
+            assert!(err.contains("第 2 行"), "{err}");
+        }
+    }
 }

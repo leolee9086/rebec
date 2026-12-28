@@ -39,3 +39,54 @@ test('Block DOM 按解析后的同级块计数', () => {
     const annotated = a.replace('data-type=', 'title="前 > 后" data-type=');
     assert.equal(rebec.inspectBlockFragment(annotated + '<!-- 注释中有 > <div> -->' + b, 'dom').rootBlocks, 2);
 });
+
+test('会话工具结果截断在代理对中间，读取和 Spin 往返无损，正文仍可用', () => {
+    const header = { type: "session", id: "s", createdAt: 1, note: "\udc00" };
+    const text = "结果😀\ud83d\n[截断]";
+    const events = [
+        { type: "step/start", seq: 0, data: { note: "\udc00" } },
+        { type: "tool/result", seq: 1, data: { message: { content: [{ type: "text", text }] } } },
+        { type: "step/end", seq: 2, data: { "\ud800": "\ud800", "\\ud800": "字面量" } },
+    ];
+    const log = [header, ...events].map(row => JSON.stringify(row)).join("\n") + "\n";
+    const parsed = rebec.sessionFromJsonl(log);
+    assert.deepEqual(JSON.parse(parsed), { header, events });
+    const clean = rebec.sessionToSy(parsed, false);
+    assert.ok(clean.includes("结果😀\\\\ud83d"));
+    assert.ok(clean.includes("[截断]"));
+    const spin = rebec.sessionToSy(parsed, true);
+    assert.deepEqual(JSON.parse(rebec.syToSession(spin)), { header, events });
+    assert.throws(() => rebec.sessionFromJsonl('{}\n{"bad":"\\uD8"}\n'), /第 2 行/);
+});
+
+test('分批读取：跨帧的代理项不中断，只有真正的残尾才标为 torn', () => {
+    const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+    const { tmpdir } = require('node:os');
+    const { zstdCompressSync } = require('node:zlib');
+    const dir = mkdtempSync(path.join(tmpdir(), 'rebec-scan-'));
+    const file = path.join(dir, 'session.zstd');
+    try {
+        // 第一帧已经达到 limit，但后一条记录在第二帧才结束。
+        const frames = ['{}\n{"seq":0}\n{"seq":1,"text":"\\ud83', 'd"}\n', '{"seq":2}\n']
+            .map(line => zstdCompressSync(Buffer.from(line)));
+        const bytes = Buffer.concat(frames);
+        assert.equal(JSON.parse(rebec.sessionFromLog(bytes)).events.length, 3);
+        writeFileSync(file, bytes.subarray(0, bytes.length - 1));
+        const a = JSON.parse(rebec.sessionScanLog(file, 0, 1));
+        assert.equal(a.done, false);
+        assert.equal(a.torn, false);
+        assert.deepEqual(a.events, [{ seq: 0 }, { seq: 1, text: "\ud83d" }]);
+        assert.equal(a.nextOffset, frames[0].length + frames[1].length);
+        const b = JSON.parse(rebec.sessionScanLog(file, a.nextOffset, 1));
+        assert.equal(b.done, true);
+        assert.equal(b.torn, true);
+        assert.deepEqual(b.events, []);
+        writeFileSync(file, bytes);
+        const c = JSON.parse(rebec.sessionScanLog(file, b.nextOffset, 1));
+        assert.equal(c.done, true);
+        assert.equal(c.torn, false);
+        assert.deepEqual(c.events, [{ seq: 2 }]);
+    } finally {
+        rmSync(dir, { recursive: true });
+    }
+});

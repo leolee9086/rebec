@@ -77,9 +77,7 @@ pub fn session_from_log(bytes: Buffer) -> napi::Result<String> {
     let decoded = session::decode(bytes.as_ref()).map_err(napi::Error::from_reason)?;
     let text =
         String::from_utf8(decoded).map_err(|error| napi::Error::from_reason(error.to_string()))?;
-    let parsed = session::parse(&text).map_err(napi::Error::from_reason)?;
-    let value = serde_json::json!({ "header": parsed.header, "events": parsed.events });
-    serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
+    session_from_jsonl(text)
 }
 
 /// 从字节偏移续读一批会话事件（索引这类"只要窗口"的消费者用）。
@@ -102,14 +100,7 @@ pub fn session_scan_log(
     }
     let window = session::scan(&path, offset as u64, limit.unwrap_or(2000).max(1) as usize)
         .map_err(napi::Error::from_reason)?;
-    let value = serde_json::json!({
-        "header": window.header,
-        "events": window.events,
-        "nextOffset": window.next_offset,
-        "done": window.done,
-        "torn": window.torn,
-    });
-    serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
+    serde_json::to_string(&window).map_err(|error| napi::Error::from_reason(error.to_string()))
 }
 
 /// 规范 JSONL 文本（未压缩，DSH 导出用的交换格式）→ 会话 JSON 文本。
@@ -119,8 +110,8 @@ pub fn session_scan_log(
 #[napi]
 pub fn session_from_jsonl(text: String) -> napi::Result<String> {
     let parsed = session::parse(&text).map_err(napi::Error::from_reason)?;
-    let value = serde_json::json!({ "header": parsed.header, "events": parsed.events });
-    serde_json::to_string(&value).map_err(|error| napi::Error::from_reason(error.to_string()))
+    // 直接序列化，避免 json! 将原始事件再经 Value 解码一遍。
+    serde_json::to_string(&parsed).map_err(|error| napi::Error::from_reason(error.to_string()))
 }
 
 /// 会话 JSON 文本 → .sy 文档文本。
@@ -132,18 +123,8 @@ pub fn session_to_sy(
     spin: Option<bool>,
     assets: Option<String>,
 ) -> napi::Result<String> {
-    let value: serde_json::Value = serde_json::from_str(&session_json)
+    let parsed: session::Session = serde_json::from_str(&session_json)
         .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-    let header = value
-        .get("header")
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-    let events = value
-        .get("events")
-        .and_then(|item| item.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let parsed = session::Session { header, events };
     let profile = if spin.unwrap_or(false) {
         render::Profile::Spin
     } else {
@@ -161,6 +142,6 @@ pub fn sy_to_session(sy: String) -> napi::Result<String> {
     let value: serde_json::Value =
         serde_json::from_str(&sy).map_err(|error| napi::Error::from_reason(error.to_string()))?;
     let (header, events) = render::restore(&value).map_err(napi::Error::from_reason)?;
-    serde_json::to_string(&serde_json::json!({ "header": header, "events": events }))
+    serde_json::to_string(&session::Session { header, events })
         .map_err(|error| napi::Error::from_reason(error.to_string()))
 }
